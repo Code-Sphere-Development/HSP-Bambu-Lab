@@ -1,0 +1,32 @@
+id: bambulab
+name: {de: Bambu Lab, en: Bambu Lab}
+version: 0.1.0
+protocol: 1
+executable: plugin-bambulab   # built by `make build` (go build .)
+config_schema: schema.json
+translations: i18n
+ui:
+  pages:   # admin-only; the core serves the script only to users who may see the page
+    - id: bambulab
+      title: {de: Bambu-Lab-Drucker, en: Bambu Lab printers}
+      icon: "mdi:printer-3d"
+      element: bambu-page
+      script: ui/bambu-page.js
+      min: admin
+    - id: add   # opened inside the "Gerät hinzufügen" dialog, not listed next to the overview
+      title: {de: Bambu-Lab-Drucker hinzufügen, en: Add a Bambu Lab printer}
+      icon: "mdi:printer-3d"
+      element: bambu-add-page
+      script: ui/bambu-page.js
+      min: admin
+  add_device:   # the entry in the central "Gerät hinzufügen" dialog
+    page: add
+    title: {de: Bambu-Lab-Drucker hinzufügen, en: Add a Bambu Lab printer}
+    description: {de: Drucker im LAN-Modus im Netzwerk suchen – es fehlt nur der Zugangscode vom Display des Druckers, en: Search the network for printers in LAN mode – only the access code from the printer's display is needed}
+    icon: "mdi:printer-3d"
+  actions:   # all admin-only: they list, add and remove printers and search the network
+    - {id: status, min: admin}
+    - {id: list, min: admin}
+    - {id: discover, min: admin}   # listens for the printers' SSDP announcements on the private networks
+    - {id: add, min: admin}   # the access code is used for the connection and stored in the data directory
+    - {id: remove, min: admin}
