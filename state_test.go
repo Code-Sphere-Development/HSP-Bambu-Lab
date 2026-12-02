@@ -1,0 +1,109 @@
+package main
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestStateMergesPartialReports(t *testing.T) {
+	s := newPrintState()
+	if !s.apply([]byte(fullReport)) {
+		t.Fatal("full report rejected")
+	}
+	// P1/A1 style delta: only what changed.
+	if !s.apply([]byte(`{"print":{"command":"push_status","mc_percent":43,"nozzle_temper":220.2,
+"ams":{"ams":[{"id":"0","tray":[{"id":"0","remain":79}]}]}}}`)) {
+		t.Fatal("delta rejected")
+	}
+	if v, _ := s.num("mc_percent"); v != 43 {
+		t.Errorf("percent %v", v)
+	}
+	if v, _ := s.num("layer_num"); v != 12 {
+		t.Errorf("layer lost in merge: %v", v)
+	}
+	tray := s.trayData(trayKey{unit: "0", tray: "0"})
+	if tray["tray_type"] != "PLA" || tray["remain"] != float64(79) {
+		t.Errorf("tray merge: %v", tray)
+	}
+}
+
+func TestStateIgnoresOtherMessages(t *testing.T) {
+	s := newPrintState()
+	for _, m := range []string{
+		``, `not json`, `{}`, `{"info":{"command":"get_version"}}`,
+		`{"print":{"command":"gcode_line","result":"success"}}`,
+		`{"print":{"gcode_state":"RUNNING"}}`, // no command
+	} {
+		if s.apply([]byte(m)) {
+			t.Errorf("accepted %q", m)
+		}
+	}
+	if len(s.print) != 0 {
+		t.Errorf("state polluted: %v", s.print)
+	}
+	if s.apply(make([]byte, maxReport+1)) {
+		t.Error("oversized payload accepted")
+	}
+}
+
+func TestAMSUnitRemovedByExistBits(t *testing.T) {
+	s := newPrintState()
+	s.apply([]byte(`{"print":{"command":"push_status","ams":{"ams":[{"id":"0","tray":[{"id":"0"}]},{"id":"1","tray":[{"id":"0"}]}],"ams_exist_bits":"3"}}}`))
+	if len(s.units) != 2 {
+		t.Fatalf("units %d", len(s.units))
+	}
+	s.apply([]byte(`{"print":{"command":"push_status","ams":{"ams_exist_bits":"1"}}}`))
+	if len(s.units) != 1 || s.units["0"] == nil {
+		t.Errorf("units after removal: %v", s.units)
+	}
+}
+
+func TestTraysOrder(t *testing.T) {
+	s := newPrintState()
+	s.apply([]byte(`{"print":{"command":"push_status","vt_tray":{"id":"254"},"ams":{"ams":[
+{"id":"128","tray":[{"id":"0"}]},{"id":"1","tray":[{"id":"2"},{"id":"10"},{"id":"1"}]},{"id":"0","tray":[{"id":"3"}]}]}}}`))
+	want := []trayKey{{unit: "0", tray: "3"}, {unit: "1", tray: "1"}, {unit: "1", tray: "2"}, {unit: "1", tray: "10"}, {unit: "128", tray: "0"}, {ext: true}}
+	if got := s.trays(); !reflect.DeepEqual(got, want) {
+		t.Errorf("trays %v, want %v", got, want)
+	}
+}
+
+func TestStateCaps(t *testing.T) {
+	s := newPrintState()
+	s.apply([]byte(`{"print":{"command":"push_status","big_fan1_speed":"99","cooling_fan_speed":"x",
+"hms":[{"attr":50331904,"code":65537},{"attr":50331904,"code":65537}],"print_error":83951617,
+"wifi_signal":"-61dBm","lights_report":[{"node":"work_light","mode":"on"}]}}`))
+	if v, _ := s.num("big_fan1_speed"); fanPercent(v) != 100 {
+		t.Errorf("fan clamp: %v", fanPercent(v))
+	}
+	if _, ok := s.num("cooling_fan_speed"); ok {
+		t.Error("garbage parsed as number")
+	}
+	// 0x03000100 / 0x00010001, repeated once: one entry; print_error 0x05010001.
+	want := []string{"0300_0100_0001_0001", "0501_0001"}
+	if got := s.errors(); !reflect.DeepEqual(got, want) {
+		t.Errorf("errors %v, want %v", got, want)
+	}
+	if v, ok := wifiDBm("-61dBm"); !ok || v != -61 {
+		t.Errorf("wifi %v %v", v, ok)
+	}
+	if _, known := s.light(); known {
+		t.Error("work_light must not count as the chamber light")
+	}
+}
+
+func TestTrayColor(t *testing.T) {
+	for in, want := range map[any]string{"FF0000FF": "#ff0000", "00000000": "", "000000FF": "#000000", "abc": "", "ZZZZZZFF": "", nil: "", "A1B2C3": "#a1b2c3"} {
+		if got := trayColor(in); got != want {
+			t.Errorf("trayColor(%v) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFanPercent(t *testing.T) {
+	for in, want := range map[float64]float64{0: 0, 15: 100, 7: 47, 8: 53, -3: 0, 30: 100} {
+		if got := fanPercent(in); got != want {
+			t.Errorf("fanPercent(%v) = %v, want %v", in, got, want)
+		}
+	}
+}

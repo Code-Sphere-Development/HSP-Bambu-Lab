@@ -1,0 +1,260 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/Code-Sphere-Development/HomeSphere/sdk/go/pluginsdk"
+)
+
+// value is what a capability reports: Unknown/nil if the printer has not
+// sent it yet.
+type value struct {
+	avail    pluginsdk.Availability
+	reported map[string]any
+}
+
+var unknownValue = value{avail: pluginsdk.Unknown}
+
+func known(key string, v any) value {
+	return value{avail: pluginsdk.Available, reported: map[string]any{key: v}}
+}
+
+// capDef is a capability with the function that reads its state from the
+// merged printer state.
+type capDef struct {
+	cap   pluginsdk.Capability
+	state func(*printState) value
+}
+
+func sensorCap(id, key, name, unit, hint string, diag bool) pluginsdk.Capability {
+	c := pluginsdk.Capability{ExternalID: id, Key: key, Name: name, Type: pluginsdk.TypeSensor, DisplayHint: hint, Diagnostic: diag}
+	if unit != "" {
+		c.Attributes = map[string]any{"unit": unit}
+	}
+	return c
+}
+
+func numberState(key string, f func(float64) float64) func(*printState) value {
+	return func(s *printState) value {
+		v, ok := s.num(key)
+		if !ok {
+			return unknownValue
+		}
+		return known("value", f(v))
+	}
+}
+
+func ident(v float64) float64 { return v }
+
+func intVal(v float64) float64 { return math.Round(v) }
+
+// defs lists all capabilities of a printer for its current state. The list
+// grows when the printer reports a chamber temperature or AMS slots.
+func defs(sp spec, locale string, s *printState) []capDef {
+	id := func(k string) string { return sp.Serial + "/" + k }
+	t := func(k string) string { return text(locale, k) }
+	var out []capDef
+	add := func(c pluginsdk.Capability, f func(*printState) value) { out = append(out, capDef{c, f}) }
+
+	// Connection (reported by the plugin itself, see printer.flush).
+	add(pluginsdk.Capability{ExternalID: id("online"), Key: "online", Name: t("online"), Type: pluginsdk.TypeBinarySensor, DisplayHint: "connectivity"}, nil)
+
+	stateCap := sensorCap(id("state"), "state", t("state"), "", "", false)
+	stateCap.Attributes = map[string]any{"value_labels": labels(locale, "gcode_")}
+	add(stateCap, func(s *printState) value {
+		v, ok := s.str("gcode_state")
+		if !ok || v == "" {
+			return unknownValue
+		}
+		return known("value", strings.ToLower(v))
+	})
+
+	stageCap := sensorCap(id("stage"), "stage", t("stage"), "", "", false)
+	stageCap.Attributes = map[string]any{"value_labels": labels(locale, "stage_")}
+	add(stageCap, func(s *printState) value {
+		v, ok := s.num("stg_cur")
+		if !ok {
+			return unknownValue
+		}
+		if v < 0 {
+			v = 255 // some firmware reports -1 for idle
+		}
+		return known("value", fmt.Sprint(int(v)))
+	})
+
+	add(sensorCap(id("progress"), "progress", t("progress"), "%", "", false), numberState("mc_percent", intVal))
+	add(sensorCap(id("remaining"), "remaining", t("remaining"), "min", "", false), numberState("mc_remaining_time", intVal))
+	add(sensorCap(id("layer"), "layer", t("layer"), "", "", false), numberState("layer_num", intVal))
+	add(sensorCap(id("total_layers"), "total_layers", t("total_layers"), "", "", false), numberState("total_layer_num", intVal))
+	add(sensorCap(id("file"), "file", t("file"), "", "", false), func(s *printState) value {
+		for _, k := range []string{"subtask_name", "gcode_file"} {
+			if v, ok := s.str(k); ok && v != "" {
+				return known("value", v)
+			}
+		}
+		if _, ok := s.str("gcode_file"); ok {
+			return known("value", "")
+		}
+		return unknownValue
+	})
+
+	temp := func(key, name, field string) {
+		add(sensorCap(id(key), key, t(name), "°C", "temperature", false), numberState(field, round1))
+	}
+	temp("nozzle", "nozzle", "nozzle_temper")
+	temp("nozzle_target", "nozzle_target", "nozzle_target_temper")
+	temp("bed", "bed", "bed_temper")
+	temp("bed_target", "bed_target", "bed_target_temper")
+	if enclosedModels[modelName(sp.Model, sp.Serial)] || s.hasChamber() {
+		temp("chamber", "chamber", "chamber_temper")
+	}
+
+	fan := func(key, name, field string, diag bool) {
+		add(sensorCap(id(key), key, t(name), "%", "", diag), numberState(field, fanPercent))
+	}
+	fan("fan_part", "fan_part", "cooling_fan_speed", false)
+	fan("fan_aux", "fan_aux", "big_fan1_speed", false)
+	fan("fan_chamber", "fan_chamber", "big_fan2_speed", false)
+	fan("fan_heatbreak", "fan_heatbreak", "heatbreak_fan_speed", true)
+
+	add(sensorCap(id("wifi"), "wifi", t("wifi"), "dBm", "", true), func(s *printState) value {
+		v, ok := s.str("wifi_signal")
+		if !ok {
+			return unknownValue
+		}
+		f, ok := wifiDBm(v)
+		if !ok {
+			return unknownValue
+		}
+		return known("value", f)
+	})
+
+	errCap := sensorCap(id("error"), "error", t("error"), "", "", false)
+	errCap.Attributes = map[string]any{"value_labels": map[string]string{"none": t("none")}}
+	hasErrors := func(s *printState) (bool, bool) {
+		_, ok1 := s.print["hms"]
+		_, ok2 := s.print["print_error"]
+		return len(s.errors()) > 0, ok1 || ok2
+	}
+	add(errCap, func(s *printState) value {
+		bad, ok := hasErrors(s)
+		if !ok {
+			return unknownValue
+		}
+		if !bad {
+			return known("value", "none")
+		}
+		return known("value", strings.Join(s.errors(), ", "))
+	})
+	add(pluginsdk.Capability{ExternalID: id("has_error"), Key: "has_error", Name: t("has_error"), Type: pluginsdk.TypeBinarySensor, DisplayHint: "binary_sensor"},
+		func(s *printState) value {
+			bad, ok := hasErrors(s)
+			if !ok {
+				return unknownValue
+			}
+			return known("on", bad)
+		})
+
+	add(pluginsdk.Capability{ExternalID: id("light"), Key: "light", Name: t("light"), Type: pluginsdk.TypeSwitch, DisplayHint: "light", ConfirmsState: true},
+		func(s *printState) value {
+			on, ok := s.light()
+			if !ok {
+				return unknownValue
+			}
+			return known("on", on)
+		})
+	for _, b := range []string{"pause", "resume", "stop"} {
+		add(pluginsdk.Capability{ExternalID: id(b), Key: b, Name: t(b), Type: pluginsdk.TypeButton}, nil)
+	}
+	add(pluginsdk.Capability{ExternalID: id("speed"), Key: "speed", Name: t("speed"), Type: pluginsdk.TypeSelect, ConfirmsState: true,
+		Attributes: map[string]any{"options": []string{"1", "2", "3", "4"}, "value_labels": labels(locale, "speed_")}},
+		func(s *printState) value {
+			v, ok := s.num("spd_lvl")
+			if !ok || v < 1 || v > 4 {
+				return unknownValue
+			}
+			return known("option", fmt.Sprint(int(v)))
+		})
+
+	for _, k := range s.trays() {
+		out = append(out, trayDefs(sp.Serial, locale, k)...)
+	}
+	return out
+}
+
+func trayID(serial string, k trayKey) string {
+	if k.ext {
+		return serial + "/ext"
+	}
+	return fmt.Sprintf("%s/ams%s_%s", serial, k.unit, k.tray)
+}
+
+func trayLabel(locale string, k trayKey) string {
+	if k.ext {
+		return text(locale, "ext")
+	}
+	var slot int
+	fmt.Sscan(k.tray, &slot)
+	var unit int
+	fmt.Sscan(k.unit, &unit)
+	if unit >= 128 { // AMS HT has one slot
+		return textf(locale, "amsht", unit-127)
+	}
+	return textf(locale, "ams", fmt.Sprint(unit+1), slot+1)
+}
+
+// trayDefs are the three sensors of one filament slot.
+func trayDefs(serial, locale string, k trayKey) []capDef {
+	base := trayID(serial, k)
+	label := trayLabel(locale, k)
+	t := func(key string) string { return label + ": " + text(locale, key) }
+	return []capDef{
+		{sensorCap(base+"/material", "tray_material_"+traySuffix(k), t("material"), "", "", false), func(s *printState) value {
+			m := s.trayData(k)
+			if m == nil {
+				return unknownValue
+			}
+			v, _ := m["tray_type"].(string)
+			if _, ok := m["tray_type"]; !ok {
+				return unknownValue
+			}
+			return known("value", v)
+		}},
+		{sensorCap(base+"/remaining", "tray_remaining_"+traySuffix(k), t("tray_remaining"), "%", "", false), func(s *printState) value {
+			m := s.trayData(k)
+			v, ok := toFloat(m["remain"])
+			if m == nil || !ok || v < 0 || v > 100 {
+				return unknownValue // -1: the AMS does not know (non-Bambu spool)
+			}
+			return known("value", math.Round(v))
+		}},
+		{sensorCap(base+"/color", "tray_color_"+traySuffix(k), t("color"), "", "", false), func(s *printState) value {
+			m := s.trayData(k)
+			if m == nil {
+				return unknownValue
+			}
+			if _, ok := m["tray_color"]; !ok {
+				return unknownValue
+			}
+			return known("value", trayColor(m["tray_color"]))
+		}},
+	}
+}
+
+func traySuffix(k trayKey) string {
+	if k.ext {
+		return "ext"
+	}
+	return k.unit + "_" + k.tray
+}
+
+// signature identifies the capability list; a change needs a new UpsertDevice.
+func signature(d []capDef) string {
+	ids := make([]string, len(d))
+	for i, c := range d {
+		ids[i] = c.cap.ExternalID
+	}
+	return strings.Join(ids, "|")
+}

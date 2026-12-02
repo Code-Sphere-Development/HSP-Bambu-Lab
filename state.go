@@ -1,0 +1,294 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// maxReport is the largest MQTT payload that is parsed.
+const maxReport = 1 << 20
+
+// printState is the merged "print" object of a printer's reports. The P1 and
+// A1 series send only what changed, so reports are merged, never replaced.
+type printState struct {
+	print   map[string]any
+	units   map[string]*amsUnit // AMS units by id ("0".."3", "128"...)
+	trayNow string
+}
+
+type amsUnit struct {
+	id    string
+	trays map[string]map[string]any // by tray id "0".."3"
+}
+
+func newPrintState() *printState {
+	return &printState{print: map[string]any{}, units: map[string]*amsUnit{}}
+}
+
+// apply merges one MQTT payload. It reports whether the payload was a
+// status report ({"print": {"command": "push_status", ...}}); anything else
+// (command acknowledgements, version info) is ignored.
+func (s *printState) apply(payload []byte) bool {
+	if len(payload) == 0 || len(payload) > maxReport {
+		return false
+	}
+	var msg struct {
+		Print map[string]any `json:"print"`
+	}
+	if json.Unmarshal(payload, &msg) != nil || msg.Print == nil {
+		return false
+	}
+	if c, _ := msg.Print["command"].(string); c != "push_status" {
+		return false
+	}
+	for k, v := range msg.Print {
+		switch k {
+		case "ams":
+			if m, ok := v.(map[string]any); ok {
+				s.mergeAMS(m)
+			}
+		case "vt_tray":
+			cur, _ := s.print[k].(map[string]any)
+			if nv, ok := v.(map[string]any); ok {
+				if cur == nil {
+					cur = map[string]any{}
+				}
+				for tk, tv := range nv {
+					cur[tk] = tv
+				}
+				s.print[k] = cur
+			}
+		default:
+			s.print[k] = v
+		}
+	}
+	return true
+}
+
+func asString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	}
+	return ""
+}
+
+func (s *printState) mergeAMS(m map[string]any) {
+	if v, ok := m["tray_now"]; ok {
+		s.trayNow = asString(v)
+	}
+	list, _ := m["ams"].([]any)
+	for _, e := range list {
+		um, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		id := asString(um["id"])
+		if id == "" || len(s.units) >= 16 && s.units[id] == nil {
+			continue
+		}
+		u := s.units[id]
+		if u == nil {
+			u = &amsUnit{id: id, trays: map[string]map[string]any{}}
+			s.units[id] = u
+		}
+		trays, _ := um["tray"].([]any)
+		for _, te := range trays {
+			tm, ok := te.(map[string]any)
+			if !ok {
+				continue
+			}
+			tid := asString(tm["id"])
+			if tid == "" || len(u.trays) >= 8 && u.trays[tid] == nil {
+				continue
+			}
+			cur := u.trays[tid]
+			if cur == nil {
+				cur = map[string]any{}
+				u.trays[tid] = cur
+			}
+			for k, v := range tm {
+				cur[k] = v
+			}
+		}
+	}
+	// ams_exist_bits is a hex bit mask of the connected AMS units 0-3.
+	if bits, ok := m["ams_exist_bits"].(string); ok {
+		if mask, err := strconv.ParseUint(strings.TrimSpace(bits), 16, 16); err == nil {
+			for id := range s.units {
+				if n, err := strconv.Atoi(id); err == nil && n >= 0 && n < 4 && mask&(1<<uint(n)) == 0 {
+					delete(s.units, id)
+				}
+			}
+		}
+	}
+}
+
+// num reads a number that may be a JSON number or a numeric string.
+func (s *printState) num(key string) (float64, bool) {
+	return toFloat(s.print[key])
+}
+
+func toFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0, false
+		}
+		return x, true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
+	}
+	return 0, false
+}
+
+func (s *printState) str(key string) (string, bool) {
+	v, ok := s.print[key].(string)
+	return v, ok
+}
+
+func round1(f float64) float64 { return math.Round(f*10) / 10 }
+
+// fanPercent converts the printer's fan scale (0-15) to percent.
+func fanPercent(v float64) float64 {
+	p := math.Round(v / 15 * 100)
+	return math.Max(0, math.Min(100, p))
+}
+
+// wifiDBm parses "-45dBm".
+func wifiDBm(v string) (float64, bool) {
+	return toFloat(strings.TrimSuffix(strings.TrimSpace(v), "dBm"))
+}
+
+// light reports the chamber light: on, and whether it was reported at all.
+func (s *printState) light() (on, known bool) {
+	list, _ := s.print["lights_report"].([]any)
+	for _, e := range list {
+		m, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if m["node"] == "chamber_light" {
+			mode, _ := m["mode"].(string)
+			return mode == "on", mode != ""
+		}
+	}
+	return false, false
+}
+
+// errors lists the active error codes: HMS entries and print_error, as
+// upper-case hex groups ("0300_0100_0001_0001"), sorted and without repeats.
+// Bambu Lab's wiki explains codes in this form.
+func (s *printState) errors() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(c string) {
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	if list, ok := s.print["hms"].([]any); ok {
+		for _, e := range list {
+			m, ok := e.(map[string]any)
+			if !ok {
+				continue
+			}
+			attr, ok1 := toFloat(m["attr"])
+			code, ok2 := toFloat(m["code"])
+			if !ok1 || !ok2 || attr < 0 || code < 0 || attr > math.MaxUint32 || code > math.MaxUint32 {
+				continue
+			}
+			a, c := uint32(attr), uint32(code)
+			add(fmt.Sprintf("%04X_%04X_%04X_%04X", a>>16, a&0xffff, c>>16, c&0xffff))
+		}
+	}
+	if pe, ok := s.num("print_error"); ok && pe > 0 && pe <= math.MaxUint32 {
+		e := uint32(pe)
+		add(fmt.Sprintf("%04X_%04X", e>>16, e&0xffff))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// hasChamber says whether the report carries a chamber temperature.
+func (s *printState) hasChamber() bool {
+	_, ok := s.num("chamber_temper")
+	return ok
+}
+
+// trayKey identifies one filament slot; ext is the external spool.
+type trayKey struct {
+	unit, tray string
+	ext        bool
+}
+
+// trays lists the known slots: AMS units ordered by id, slots by id, then the
+// external spool.
+func (s *printState) trays() []trayKey {
+	var out []trayKey
+	ids := make([]string, 0, len(s.units))
+	for id := range s.units {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return numLess(ids[i], ids[j]) })
+	for _, id := range ids {
+		tids := make([]string, 0, len(s.units[id].trays))
+		for t := range s.units[id].trays {
+			tids = append(tids, t)
+		}
+		sort.Slice(tids, func(i, j int) bool { return numLess(tids[i], tids[j]) })
+		for _, t := range tids {
+			out = append(out, trayKey{unit: id, tray: t})
+		}
+	}
+	if _, ok := s.print["vt_tray"].(map[string]any); ok {
+		out = append(out, trayKey{ext: true})
+	}
+	return out
+}
+
+func numLess(a, b string) bool {
+	x, e1 := strconv.Atoi(a)
+	y, e2 := strconv.Atoi(b)
+	if e1 == nil && e2 == nil {
+		return x < y
+	}
+	return a < b
+}
+
+func (s *printState) trayData(k trayKey) map[string]any {
+	if k.ext {
+		m, _ := s.print["vt_tray"].(map[string]any)
+		return m
+	}
+	if u := s.units[k.unit]; u != nil {
+		return u.trays[k.tray]
+	}
+	return nil
+}
+
+// trayColor turns "RRGGBBAA" into "#rrggbb"; empty or invalid gives "".
+func trayColor(v any) string {
+	c, _ := v.(string)
+	if len(c) != 6 && len(c) != 8 {
+		return ""
+	}
+	if _, err := strconv.ParseUint(c, 16, 32); err != nil {
+		return ""
+	}
+	if len(c) == 8 && c[6:] == "00" {
+		return "" // fully transparent: no spool
+	}
+	return "#" + strings.ToLower(c[:6])
+}
