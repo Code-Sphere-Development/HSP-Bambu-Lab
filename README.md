@@ -138,3 +138,7 @@ Datagrammen geprüft. Abhängigkeit: `github.com/eclipse/paho.mqtt.golang` (EPL-
 2. Tag `v<version>` setzen und pushen.
 3. Der Workflow `.github/workflows/release.yml` baut den Kern (Stand `v0.8.2`, für `market pack`), testet, paketiert für linux/amd64,
    linux/arm64 und darwin/arm64 und legt das GitHub-Release an.
+
+## Logo
+
+Das Logo (`plugin/ui/logo.svg`) stammt von [Simple Icons](https://simpleicons.org) (CC0). Die Marke gehört ihrem jeweiligen Inhaber; die Nutzung des Logos bedeutet keine Verbindung zum Inhaber.
