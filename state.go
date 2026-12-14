@@ -24,8 +24,11 @@ type amsUnit struct {
 	id    string
 	trays map[string]map[string]any // by tray id "0".."3"
 
-	humidity, temp       float64 // humidity index 1-5 and temperature in °C
-	hasHumidity, hasTemp bool
+	// humidity is the index 1-5 ("humidity"), humidityRaw the relative
+	// humidity in percent ("humidity_raw", newer firmware); temp is in °C
+	// and only kept when positive (0 means no sensor/heater).
+	humidity, humidityRaw, temp          float64
+	hasHumidity, hasHumidityRaw, hasTemp bool
 }
 
 func newPrintState() *printState {
@@ -104,8 +107,11 @@ func (s *printState) mergeAMS(m map[string]any) {
 		if f, ok := toFloat(um["humidity"]); ok {
 			u.humidity, u.hasHumidity = f, true
 		}
+		if f, ok := toFloat(um["humidity_raw"]); ok && f >= 0 && f <= 100 {
+			u.humidityRaw, u.hasHumidityRaw = f, true
+		}
 		if f, ok := toFloat(um["temp"]); ok {
-			u.temp, u.hasTemp = f, true
+			u.temp, u.hasTemp = f, f > 0
 		}
 		trays, _ := um["tray"].([]any)
 		for _, te := range trays {

@@ -182,7 +182,7 @@ func defs(sp spec, locale string, s *printState) []capDef {
 
 	if s.trayNow != "" {
 		activeCap := sensorCap(id("active_tray"), "active_tray", t("active_tray"), "", "", false)
-		activeCap.Attributes = map[string]any{"value_labels": activeTrayLabels(locale)}
+		activeCap.Attributes = map[string]any{"value_labels": activeTrayLabels(locale, s)}
 		add(activeCap, func(s *printState) value {
 			if s.trayNow == "" {
 				return unknownValue
@@ -200,18 +200,29 @@ func defs(sp spec, locale string, s *printState) []capDef {
 	return out
 }
 
-// activeTrayLabels names the values of tray_now: 0-15 are AMS slots (unit*4
-// + slot), 128-135 AMS HT units, 254 the external spool, 255 none.
-func activeTrayLabels(locale string) map[string]string {
+// activeTrayLabels names the values of tray_now: 254 is the external spool,
+// 255 none. 0-15 are labelled only for classic AMS units (id 0-3 with slots
+// 0-3, value = unit*4 + slot); other AMS types (AMS HT, 3P ...) number their
+// slots differently, so their values stay raw numbers instead of a wrong label.
+func activeTrayLabels(locale string, s *printState) map[string]string {
 	m := map[string]string{
 		"254": text(locale, "ext"),
 		"255": text(locale, "tray_none"),
 	}
 	for n := 0; n < 16; n++ {
-		m[fmt.Sprint(n)] = textf(locale, "ams_slot", n/4+1, n%4+1)
-	}
-	for n := 128; n < 136; n++ {
-		m[fmt.Sprint(n)] = textf(locale, "amsht", n-127)
+		u := s.units[fmt.Sprint(n/4)]
+		if u == nil {
+			continue
+		}
+		classic := true
+		for tid := range u.trays {
+			if tid != "0" && tid != "1" && tid != "2" && tid != "3" {
+				classic = false
+			}
+		}
+		if classic {
+			m[fmt.Sprint(n)] = textf(locale, "ams_slot", n/4+1, n%4+1)
+		}
 	}
 	return m
 }
@@ -231,15 +242,26 @@ func unitDefs(serial, locale, uid string, u *amsUnit) []capDef {
 	var out []capDef
 	label := unitLabel(locale, uid)
 	base := fmt.Sprintf("%s/ams%s", serial, uid)
-	if u.hasHumidity {
-		c := sensorCap(base+"/humidity", "ams"+uid+"_humidity", label+": "+text(locale, "ams_humidity"), "", "", false)
-		c.Attributes = map[string]any{"value_labels": labels(locale, "humidity_")}
+	// Newer firmware reports the humidity in percent (humidity_raw); the
+	// 1-5 index is a separate, diagnostic capability used only without it. Its
+	// direction is not verified, so it has no value_labels.
+	if u.hasHumidityRaw {
+		c := sensorCap(base+"/humidity", "ams"+uid+"_humidity", label+": "+text(locale, "ams_humidity"), "%", "humidity", false)
+		out = append(out, capDef{c, func(s *printState) value {
+			u := s.units[uid]
+			if u == nil || !u.hasHumidityRaw {
+				return unknownValue
+			}
+			return known("value", math.Round(u.humidityRaw))
+		}})
+	} else if u.hasHumidity {
+		c := sensorCap(base+"/humidity_index", "ams"+uid+"_humidity_index", label+": "+text(locale, "ams_humidity_index"), "", "", true)
 		out = append(out, capDef{c, func(s *printState) value {
 			u := s.units[uid]
 			if u == nil || !u.hasHumidity {
 				return unknownValue
 			}
-			return known("value", fmt.Sprint(int(math.Round(u.humidity))))
+			return known("value", math.Round(u.humidity))
 		}})
 	}
 	if u.hasTemp {

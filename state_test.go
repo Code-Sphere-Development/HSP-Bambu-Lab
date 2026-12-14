@@ -120,7 +120,9 @@ func capByKey(d []capDef, key string) *capDef {
 func TestActiveTrayAndAMSUnitSensors(t *testing.T) {
 	s := newPrintState()
 	s.apply([]byte(`{"print":{"command":"push_status","ams":{"tray_now":"5","ams":[
-{"id":"0","humidity":"4","temp":"27.5","tray":[{"id":"0"}]},{"id":"1","humidity":"2","tray":[{"id":"0"}]}]}}}`))
+{"id":"0","humidity":"4","humidity_raw":"34","temp":"27.5","tray":[{"id":"0"}]},
+{"id":"1","humidity":"2","temp":"0","tray":[{"id":"0"}]},
+{"id":"128","humidity":"3","tray":[{"id":"0"}]}]}}}`))
 	d := defs(testSpec(), "de", s)
 
 	a := capByKey(d, "active_tray")
@@ -130,26 +132,33 @@ func TestActiveTrayAndAMSUnitSensors(t *testing.T) {
 	if v := a.state(s); v.reported["value"] != "5" {
 		t.Errorf("active tray %v", v.reported)
 	}
-	if l := a.cap.Attributes["value_labels"].(map[string]string); l["5"] != "AMS 2 · Slot 2" || l["254"] != "Externe Spule" || l["255"] != "Keiner" {
+	if l := a.cap.Attributes["value_labels"].(map[string]string); l["5"] != "AMS 2 · Slot 2" || l["254"] != "Externe Spule" || l["255"] != "Keiner" || l["9"] != "" {
 		t.Errorf("labels %v", l)
 	}
 
 	h := capByKey(d, "ams0_humidity")
-	if h == nil || h.state(s).reported["value"] != "4" {
+	if h == nil || h.state(s).reported["value"] != float64(34) || h.cap.Attributes["unit"] != "%" || h.cap.DisplayHint != "humidity" {
 		t.Fatalf("ams0_humidity %v", h)
 	}
-	if l := h.cap.Attributes["value_labels"].(map[string]string); l["5"] != "Sehr trocken" {
-		t.Errorf("humidity labels %v", l)
+	if capByKey(d, "ams0_humidity_index") != nil {
+		t.Error("index next to percent")
+	}
+	ix := capByKey(d, "ams1_humidity_index")
+	if ix == nil || ix.state(s).reported["value"] != float64(2) || !ix.cap.Diagnostic || ix.cap.Attributes["value_labels"] != nil {
+		t.Fatalf("ams1_humidity_index %v", ix)
+	}
+	if capByKey(d, "ams1_humidity") != nil {
+		t.Error("percent key without humidity_raw")
 	}
 	tp := capByKey(d, "ams0_temperature")
 	if tp == nil || tp.state(s).reported["value"] != 27.5 || tp.cap.Attributes["unit"] != "°C" {
 		t.Fatalf("ams0_temperature %v", tp)
 	}
-	if capByKey(d, "ams1_humidity") == nil {
-		t.Error("ams1_humidity missing")
-	}
 	if capByKey(d, "ams1_temperature") != nil {
-		t.Error("ams1_temperature without data")
+		t.Error("ams1_temperature for temp 0")
+	}
+	if capByKey(d, "ams128_humidity_index") == nil {
+		t.Error("ams128_humidity_index missing")
 	}
 }
 
