@@ -17,7 +17,9 @@ const maxReport = 1 << 20
 type printState struct {
 	print   map[string]any
 	units   map[string]*amsUnit // AMS units by id ("0".."3", "128"...)
-	trayNow string
+	trayNow string              // validated integer 0-255 as text, "" if invalid
+	// trayNowSeen is set once the printer sent tray_now, valid or not.
+	trayNowSeen bool
 }
 
 type amsUnit struct {
@@ -75,6 +77,25 @@ func (s *printState) apply(payload []byte) bool {
 	return true
 }
 
+// validID accepts 1-3 digits with a value of 0-255 and returns it in
+// canonical form; anything else (printer input ends up in IDs and keys) is
+// rejected.
+func validID(v string) (string, bool) {
+	if len(v) == 0 || len(v) > 3 {
+		return "", false
+	}
+	for _, c := range v {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n > 255 {
+		return "", false
+	}
+	return strconv.Itoa(n), true
+}
+
 func asString(v any) string {
 	switch x := v.(type) {
 	case string:
@@ -87,7 +108,8 @@ func asString(v any) string {
 
 func (s *printState) mergeAMS(m map[string]any) {
 	if v, ok := m["tray_now"]; ok {
-		s.trayNow = asString(v)
+		s.trayNowSeen = true
+		s.trayNow, _ = validID(asString(v))
 	}
 	list, _ := m["ams"].([]any)
 	for _, e := range list {
@@ -95,8 +117,8 @@ func (s *printState) mergeAMS(m map[string]any) {
 		if !ok {
 			continue
 		}
-		id := asString(um["id"])
-		if id == "" || len(s.units) >= 16 && s.units[id] == nil {
+		id, ok := validID(asString(um["id"]))
+		if !ok || len(s.units) >= 16 && s.units[id] == nil {
 			continue
 		}
 		u := s.units[id]
@@ -119,8 +141,8 @@ func (s *printState) mergeAMS(m map[string]any) {
 			if !ok {
 				continue
 			}
-			tid := asString(tm["id"])
-			if tid == "" || len(u.trays) >= 8 && u.trays[tid] == nil {
+			tid, ok := validID(asString(tm["id"]))
+			if !ok || len(u.trays) >= 8 && u.trays[tid] == nil {
 				continue
 			}
 			cur := u.trays[tid]

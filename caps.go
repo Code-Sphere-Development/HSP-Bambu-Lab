@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/Code-Sphere-Development/HomeSphere/sdk/go/pluginsdk"
@@ -180,7 +181,7 @@ func defs(sp spec, locale string, s *printState) []capDef {
 			return known("option", fmt.Sprint(int(v)))
 		})
 
-	if s.trayNow != "" {
+	if s.trayNowSeen {
 		activeCap := sensorCap(id("active_tray"), "active_tray", t("active_tray"), "", "", false)
 		activeCap.Attributes = map[string]any{"value_labels": activeTrayLabels(locale, s)}
 		add(activeCap, func(s *printState) value {
@@ -228,8 +229,10 @@ func activeTrayLabels(locale string, s *printState) map[string]string {
 }
 
 func unitLabel(locale, unit string) string {
-	var n int
-	fmt.Sscan(unit, &n)
+	n, err := strconv.Atoi(unit)
+	if err != nil {
+		return unit // unreachable: unit ids are validated in mergeAMS
+	}
 	if n >= 128 {
 		return textf(locale, "amsht", n-127)
 	}
@@ -288,10 +291,8 @@ func trayLabel(locale string, k trayKey) string {
 	if k.ext {
 		return text(locale, "ext")
 	}
-	var slot int
-	fmt.Sscan(k.tray, &slot)
-	var unit int
-	fmt.Sscan(k.unit, &unit)
+	slot, _ := strconv.Atoi(k.tray) // ids are validated in mergeAMS
+	unit, _ := strconv.Atoi(k.unit)
 	if unit >= 128 { // AMS HT has one slot
 		return textf(locale, "amsht", unit-127)
 	}

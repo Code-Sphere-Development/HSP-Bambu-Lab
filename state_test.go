@@ -3,6 +3,8 @@ package main
 import (
 	"reflect"
 	"testing"
+
+	"github.com/Code-Sphere-Development/HomeSphere/sdk/go/pluginsdk"
 )
 
 func TestStateMergesPartialReports(t *testing.T) {
@@ -190,5 +192,39 @@ func TestErrorProblemAndFeatured(t *testing.T) {
 	s.apply([]byte(`{"print":{"command":"push_status","hms":[{"attr":50331904,"code":65537}]}}`))
 	if r := e.state(s).reported; r["value"] != "0300_0100_0001_0001" || r["problem"] != true {
 		t.Errorf("error: %v", r)
+	}
+}
+
+func TestInvalidAMSIDsSkipped(t *testing.T) {
+	s := newPrintState()
+	s.apply([]byte(`{"print":{"command":"push_status","ams":{"ams":[
+{"id":"../x","tray":[{"id":"0"}]},{"id":"1|2","tray":[{"id":"0"}]},{"id":"abc","tray":[{"id":"0"}]},
+{"id":"256","tray":[{"id":"0"}]},{"id":"","tray":[{"id":"0"}]},
+{"id":"2","tray":[{"id":"x/y"},{"id":"1|1"},{"id":"1"}]}]}}}`))
+	want := []trayKey{{unit: "2", tray: "1"}}
+	if got := s.trays(); !reflect.DeepEqual(got, want) {
+		t.Errorf("trays %v, want %v", got, want)
+	}
+	if len(s.units) != 1 {
+		t.Errorf("units %v", s.units)
+	}
+}
+
+func TestInvalidTrayNowIsUnknown(t *testing.T) {
+	for _, bad := range []string{`"abc"`, `"../x"`, `"300"`, `"-1"`, `"1|2"`, `"1.5"`} {
+		s := newPrintState()
+		s.apply([]byte(`{"print":{"command":"push_status","ams":{"tray_now":` + bad + `}}}`))
+		a := capByKey(defs(testSpec(), "de", s), "active_tray")
+		if a == nil {
+			t.Fatalf("%s: capability missing", bad)
+		}
+		if v := a.state(s); v.avail != pluginsdk.Unknown || v.reported != nil {
+			t.Errorf("%s: want unknown, got %+v", bad, v)
+		}
+	}
+	s := newPrintState()
+	s.apply([]byte(`{"print":{"command":"push_status","ams":{"tray_now":2}}}`))
+	if v := capByKey(defs(testSpec(), "de", s), "active_tray").state(s); v.reported["value"] != "2" {
+		t.Errorf("numeric tray_now: %+v", v)
 	}
 }
