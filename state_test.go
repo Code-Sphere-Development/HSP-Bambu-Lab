@@ -107,3 +107,79 @@ func TestFanPercent(t *testing.T) {
 		}
 	}
 }
+
+func capByKey(d []capDef, key string) *capDef {
+	for i := range d {
+		if d[i].cap.Key == key {
+			return &d[i]
+		}
+	}
+	return nil
+}
+
+func TestActiveTrayAndAMSUnitSensors(t *testing.T) {
+	s := newPrintState()
+	s.apply([]byte(`{"print":{"command":"push_status","ams":{"tray_now":"5","ams":[
+{"id":"0","humidity":"4","temp":"27.5","tray":[{"id":"0"}]},{"id":"1","humidity":"2","tray":[{"id":"0"}]}]}}}`))
+	d := defs(testSpec(), "de", s)
+
+	a := capByKey(d, "active_tray")
+	if a == nil {
+		t.Fatal("active_tray missing")
+	}
+	if v := a.state(s); v.reported["value"] != "5" {
+		t.Errorf("active tray %v", v.reported)
+	}
+	if l := a.cap.Attributes["value_labels"].(map[string]string); l["5"] != "AMS 2 · Slot 2" || l["254"] != "Externe Spule" || l["255"] != "Keiner" {
+		t.Errorf("labels %v", l)
+	}
+
+	h := capByKey(d, "ams0_humidity")
+	if h == nil || h.state(s).reported["value"] != "4" {
+		t.Fatalf("ams0_humidity %v", h)
+	}
+	if l := h.cap.Attributes["value_labels"].(map[string]string); l["5"] != "Sehr trocken" {
+		t.Errorf("humidity labels %v", l)
+	}
+	tp := capByKey(d, "ams0_temperature")
+	if tp == nil || tp.state(s).reported["value"] != 27.5 || tp.cap.Attributes["unit"] != "°C" {
+		t.Fatalf("ams0_temperature %v", tp)
+	}
+	if capByKey(d, "ams1_humidity") == nil {
+		t.Error("ams1_humidity missing")
+	}
+	if capByKey(d, "ams1_temperature") != nil {
+		t.Error("ams1_temperature without data")
+	}
+}
+
+func TestNoActiveTrayWithoutData(t *testing.T) {
+	d := defs(testSpec(), "en", newPrintState())
+	for _, k := range []string{"active_tray", "ams0_humidity", "ams0_temperature"} {
+		if capByKey(d, k) != nil {
+			t.Errorf("%s without data", k)
+		}
+	}
+	// existing keys stay
+	for _, k := range []string{"error", "has_error", "progress", "light"} {
+		if capByKey(d, k) == nil {
+			t.Errorf("%s missing", k)
+		}
+	}
+}
+
+func TestErrorProblemAndFeatured(t *testing.T) {
+	s := newPrintState()
+	s.apply([]byte(`{"print":{"command":"push_status","hms":[],"print_error":0}}`))
+	e := capByKey(defs(testSpec(), "de", s), "error")
+	if e.cap.Attributes["featured"] != true {
+		t.Error("error not featured")
+	}
+	if r := e.state(s).reported; r["value"] != "none" || r["problem"] != nil {
+		t.Errorf("clean: %v", r)
+	}
+	s.apply([]byte(`{"print":{"command":"push_status","hms":[{"attr":50331904,"code":65537}]}}`))
+	if r := e.state(s).reported; r["value"] != "0300_0100_0001_0001" || r["problem"] != true {
+		t.Errorf("error: %v", r)
+	}
+}

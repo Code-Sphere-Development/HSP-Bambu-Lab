@@ -34,7 +34,9 @@ beobachten):
 | Düse, Druckbett, Bauraum (je Ist und Ziel; Bauraum nur bei Modellen mit Sensor) | Temperatursensoren | |
 | Bauteil-, Zusatz-, Bauraumlüfter, Hotend-Lüfter | Sensoren in % | Hotend-Lüfter als Diagnose |
 | AMS-Fächer und externe Spule | je Fach Material, Restmenge in %, Farbe (`#rrggbb`) | Fächer erscheinen, sobald der Drucker sie meldet; Restmenge unbekannt bei Fremdspulen |
-| Fehler (HMS) und Störung | Sensor und Binärsensor | Codes als Text, z. B. `0300_0100_0001_0001`; Erklärung im Bambu-Lab-Wiki |
+| Aktiver AMS-Slot | Sensor mit Klartext (z. B. „AMS 1 · Slot 2“, Externe Spule, Keiner) | erscheint, sobald der Drucker den aktiven Slot meldet |
+| AMS-Einheit: Feuchte-Index, Temperatur | Sensoren je AMS | Index 1 (sehr feucht) bis 5 (sehr trocken); nur, wenn die Einheit den Wert meldet |
+| Fehler (HMS) und Störung | Sensor und Binärsensor | Codes als Text (mehrere mit „, “ getrennt), z. B. `0300_0100_0001_0001`; Fehler als Problem markiert und hervorgehoben; Erklärung im Bambu-Lab-Wiki |
 | WLAN-Signal | Sensor, Diagnose | |
 | Kammerlicht | Schalter | |
 | Pausieren, Fortsetzen, **Stopp** | Tasten | Stopp bricht den Druck unwiderruflich ab; der Name enthält den Hinweis, vorher zu bestätigen |

@@ -23,6 +23,9 @@ type printState struct {
 type amsUnit struct {
 	id    string
 	trays map[string]map[string]any // by tray id "0".."3"
+
+	humidity, temp       float64 // humidity index 1-5 and temperature in °C
+	hasHumidity, hasTemp bool
 }
 
 func newPrintState() *printState {
@@ -97,6 +100,12 @@ func (s *printState) mergeAMS(m map[string]any) {
 		if u == nil {
 			u = &amsUnit{id: id, trays: map[string]map[string]any{}}
 			s.units[id] = u
+		}
+		if f, ok := toFloat(um["humidity"]); ok {
+			u.humidity, u.hasHumidity = f, true
+		}
+		if f, ok := toFloat(um["temp"]); ok {
+			u.temp, u.hasTemp = f, true
 		}
 		trays, _ := um["tray"].([]any)
 		for _, te := range trays {
@@ -256,6 +265,16 @@ func (s *printState) trays() []trayKey {
 		out = append(out, trayKey{ext: true})
 	}
 	return out
+}
+
+// unitIDs lists the AMS unit ids in order.
+func (s *printState) unitIDs() []string {
+	ids := make([]string, 0, len(s.units))
+	for id := range s.units {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return numLess(ids[i], ids[j]) })
+	return ids
 }
 
 func numLess(a, b string) bool {

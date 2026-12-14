@@ -132,7 +132,7 @@ func defs(sp spec, locale string, s *printState) []capDef {
 	})
 
 	errCap := sensorCap(id("error"), "error", t("error"), "", "", false)
-	errCap.Attributes = map[string]any{"value_labels": map[string]string{"none": t("none")}}
+	errCap.Attributes = map[string]any{"value_labels": map[string]string{"none": t("none")}, "featured": true}
 	hasErrors := func(s *printState) (bool, bool) {
 		_, ok1 := s.print["hms"]
 		_, ok2 := s.print["print_error"]
@@ -146,7 +146,9 @@ func defs(sp spec, locale string, s *printState) []capDef {
 		if !bad {
 			return known("value", "none")
 		}
-		return known("value", strings.Join(s.errors(), ", "))
+		v := known("value", strings.Join(s.errors(), ", "))
+		v.reported["problem"] = true
+		return v
 	})
 	add(pluginsdk.Capability{ExternalID: id("has_error"), Key: "has_error", Name: t("has_error"), Type: pluginsdk.TypeBinarySensor, DisplayHint: "binary_sensor"},
 		func(s *printState) value {
@@ -178,8 +180,77 @@ func defs(sp spec, locale string, s *printState) []capDef {
 			return known("option", fmt.Sprint(int(v)))
 		})
 
+	if s.trayNow != "" {
+		activeCap := sensorCap(id("active_tray"), "active_tray", t("active_tray"), "", "", false)
+		activeCap.Attributes = map[string]any{"value_labels": activeTrayLabels(locale)}
+		add(activeCap, func(s *printState) value {
+			if s.trayNow == "" {
+				return unknownValue
+			}
+			return known("value", s.trayNow)
+		})
+	}
+
 	for _, k := range s.trays() {
 		out = append(out, trayDefs(sp.Serial, locale, k)...)
+	}
+	for _, uid := range s.unitIDs() {
+		out = append(out, unitDefs(sp.Serial, locale, uid, s.units[uid])...)
+	}
+	return out
+}
+
+// activeTrayLabels names the values of tray_now: 0-15 are AMS slots (unit*4
+// + slot), 128-135 AMS HT units, 254 the external spool, 255 none.
+func activeTrayLabels(locale string) map[string]string {
+	m := map[string]string{
+		"254": text(locale, "ext"),
+		"255": text(locale, "tray_none"),
+	}
+	for n := 0; n < 16; n++ {
+		m[fmt.Sprint(n)] = textf(locale, "ams_slot", n/4+1, n%4+1)
+	}
+	for n := 128; n < 136; n++ {
+		m[fmt.Sprint(n)] = textf(locale, "amsht", n-127)
+	}
+	return m
+}
+
+func unitLabel(locale, unit string) string {
+	var n int
+	fmt.Sscan(unit, &n)
+	if n >= 128 {
+		return textf(locale, "amsht", n-127)
+	}
+	return textf(locale, "ams_unit", n+1)
+}
+
+// unitDefs are the sensors of one AMS unit (humidity index, temperature),
+// present only when the unit reports them.
+func unitDefs(serial, locale, uid string, u *amsUnit) []capDef {
+	var out []capDef
+	label := unitLabel(locale, uid)
+	base := fmt.Sprintf("%s/ams%s", serial, uid)
+	if u.hasHumidity {
+		c := sensorCap(base+"/humidity", "ams"+uid+"_humidity", label+": "+text(locale, "ams_humidity"), "", "", false)
+		c.Attributes = map[string]any{"value_labels": labels(locale, "humidity_")}
+		out = append(out, capDef{c, func(s *printState) value {
+			u := s.units[uid]
+			if u == nil || !u.hasHumidity {
+				return unknownValue
+			}
+			return known("value", fmt.Sprint(int(math.Round(u.humidity))))
+		}})
+	}
+	if u.hasTemp {
+		c := sensorCap(base+"/temperature", "ams"+uid+"_temperature", label+": "+text(locale, "ams_temperature"), "°C", "temperature", false)
+		out = append(out, capDef{c, func(s *printState) value {
+			u := s.units[uid]
+			if u == nil || !u.hasTemp {
+				return unknownValue
+			}
+			return known("value", round1(u.temp))
+		}})
 	}
 	return out
 }
