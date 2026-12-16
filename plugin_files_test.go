@@ -60,7 +60,7 @@ func TestManifest(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, got[k], v)
 		}
 	}
-	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(got["version"]) {
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$`).MatchString(got["version"]) {
 		t.Errorf("version %q", got["version"])
 	}
 	for _, k := range []string{"builtin", "needs", "provides"} {
