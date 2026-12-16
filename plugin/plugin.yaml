@@ -1,7 +1,7 @@
 id: bambulab
 name: {de: Bambu Lab, en: Bambu Lab}
 logo: ui/logo.svg   # Simple Icons (CC0), Marke des jeweiligen Inhabers
-version: 0.2.0
+version: 0.3.0
 protocol: 1
 executable: plugin-bambulab   # built by `make build` (go build .)
 config_schema: schema.json
@@ -23,11 +23,20 @@ ui:
   add_device:   # the entry in the central "Gerät hinzufügen" dialog
     page: add
     title: {de: Bambu-Lab-Drucker hinzufügen, en: Add a Bambu Lab printer}
-    description: {de: Drucker im LAN-Modus im Netzwerk suchen – es fehlt nur der Zugangscode vom Display des Druckers, en: Search the network for printers in LAN mode – only the access code from the printer's display is needed}
+    description: {de: Drucker im LAN-Modus im Netzwerk suchen (nur der Zugangscode vom Display fehlt) oder über das Bambu-Konto (Cloud) einrichten, en: Search the network for printers in LAN mode (only the access code from the display is needed) or set them up through the Bambu account (cloud)}
     icon: "mdi:printer-3d"
-  actions:   # all admin-only: they list, add and remove printers and search the network
+  actions:   # all admin-only: they list, add and remove printers, search the network and log in to the Bambu cloud
     - {id: status, min: admin}
     - {id: list, min: admin}
     - {id: discover, min: admin}   # listens for the printers' SSDP announcements on the private networks
     - {id: add, min: admin}   # the access code is used for the connection and stored in the data directory
     - {id: remove, min: admin}
+    - {id: cloud_status, min: admin}
+    - {id: cloud_login, min: admin}   # the password is sent once to the Bambu cloud and never stored
+    - {id: cloud_verify, min: admin}   # e-mail/SMS or 2FA code of a login in progress
+    - {id: cloud_resend, min: admin}
+    - {id: cloud_token, min: admin}   # an access token pasted by the admin; stored in the data directory
+    - {id: cloud_logout, min: admin}   # deletes the stored token
+    - {id: cloud_devices, min: admin}   # printers of the account, cached, the cloud is not polled
+    - {id: add_cloud, min: admin}   # a printer reached through the cloud only: no access code needed
+    - {id: set_mode, min: admin}   # local, cloud or automatic (local first, the cloud as a fallback)

@@ -73,15 +73,19 @@ func TestManifest(t *testing.T) {
 			t.Errorf("manifest lacks %q", w)
 		}
 	}
-	if n := strings.Count(m, "min: admin"); n != 7 { // 2 pages + 5 actions
-		t.Errorf("%d admin-only entries, want 7", n)
+	if got["version"] != pluginVersion {
+		t.Errorf("manifest version %s, code %s", got["version"], pluginVersion)
+	}
+	if n := strings.Count(m, "min: admin"); n != 16 { // 2 pages + 14 actions
+		t.Errorf("%d admin-only entries, want 16", n)
 	}
 	for _, bad := range []string{"min: control", "min: view"} {
 		if strings.Contains(m, bad) {
 			t.Errorf("manifest has %q", bad)
 		}
 	}
-	for _, a := range []string{"status", "list", "discover", "add", "remove"} {
+	for _, a := range []string{"status", "list", "discover", "add", "remove", "cloud_status", "cloud_login", "cloud_verify", "cloud_resend",
+		"cloud_token", "cloud_logout", "cloud_devices", "add_cloud", "set_mode"} {
 		if !strings.Contains(m, "{id: "+a+", min: admin}") {
 			t.Errorf("action %s missing or not admin-only", a)
 		}
@@ -163,11 +167,27 @@ func TestPageTextKeysBothWays(t *testing.T) {
 		}
 	}
 	// Every error code the Go actions return has a text.
-	src, _ := os.ReadFile("actions.go")
-	for _, m := range regexp.MustCompile(`errCode\("([a-z_]+)"`).FindAllStringSubmatch(string(src), -1) {
+	codes := map[string]bool{}
+	for _, f := range []string{"actions.go", "cloud_actions.go"} {
+		src, _ := os.ReadFile(f)
+		for _, m := range regexp.MustCompile(`errCode\("([a-z_]+)"`).FindAllStringSubmatch(string(src), -1) {
+			codes[m[1]] = true
+		}
+	}
+	// ... and every code cloudCode can return (the actions pass them on).
+	api, _ := os.ReadFile("cloud_api.go")
+	fn := string(api)[strings.Index(string(api), "func cloudCode"):]
+	fn = fn[:strings.Index(fn, "\n}\n")]
+	for _, m := range regexp.MustCompile(`return "([a-z_]+)"`).FindAllStringSubmatch(fn, -1) {
+		codes[m[1]] = true
+	}
+	if len(codes) < 30 {
+		t.Fatalf("found only %d error codes", len(codes))
+	}
+	for code := range codes {
 		for lang, tx := range readTexts(t) {
-			if tx["bambulab.err."+m[1]] == "" {
-				t.Errorf("%s: no text for error %s", lang, m[1])
+			if tx["bambulab.err."+code] == "" {
+				t.Errorf("%s: no text for error %s", lang, code)
 			}
 		}
 	}
@@ -193,7 +213,8 @@ func TestPageWorksInSandbox(t *testing.T) {
 	}
 	for _, call := range regexp.MustCompile(`call\('(\w+)'`).FindAllStringSubmatch(js, -1) {
 		switch call[1] {
-		case "list", "add", "remove", "discover":
+		case "list", "add", "remove", "discover", "cloud_status", "cloud_login", "cloud_verify", "cloud_resend", "cloud_token", "cloud_logout",
+			"cloud_devices", "add_cloud", "set_mode":
 		default:
 			t.Errorf("page calls action %q", call[1])
 		}

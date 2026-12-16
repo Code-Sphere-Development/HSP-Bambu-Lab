@@ -1,7 +1,10 @@
 // @ts-nocheck -- plain browser JS served as-is by the core
-// bambu-page: the Bambu Lab printers of this system (list, remove) and, inside
-// the "Gerät hinzufügen" dialog, the search for printers on the network and the
-// access code field (bambu-add-page). DOM is built with createElement/textContent only.
+// bambu-page: the Bambu Lab printers of this system (list, connection mode, remove)
+// and the Bambu cloud login state. Inside the "Gerät hinzufügen" dialog:
+// the search for printers on the network with the access code (bambu-add-page)
+// and the Bambu cloud (bambu-cloud-pane: login, printers of the account).
+// DOM is built with createElement/textContent only. The password and tokens are
+// only sent to the plugin's actions, never kept in the page after sending.
 const PLUGIN_ID = 'bambulab';
 const REFRESH_MS = 5000;
 
@@ -57,6 +60,10 @@ function errorText(e) {
   if (known !== undefined) return known;
   return e && e.message ? e.message : String(e);
 }
+
+const MODES = { local: 'bambulab.ui.mode.local', cloud: 'bambulab.ui.mode.cloud', auto: 'bambulab.ui.mode.auto' };
+const VIA = { local: 'bambulab.ui.via.local', cloud: 'bambulab.ui.via.cloud' };
+const REGIONS = { world: 'bambulab.add.cloud.region_world', china: 'bambulab.add.cloud.region_china' };
 
 // --- validation, the same rules as the Go code --------------------------------
 
@@ -130,6 +137,14 @@ const style = `
     border-radius: var(--radius-m, .625rem); border: 1px solid var(--color-border, #8884);
     background: var(--color-surface-raised, #fff); color: var(--color-text, inherit); max-width: 100%;
   }
+  select {
+    font: inherit; padding: var(--space-1, .25rem) var(--space-2, .5rem); min-height: 2rem; box-sizing: border-box;
+    border-radius: var(--radius-m, .625rem); border: 1px solid var(--color-border, #8884);
+    background: var(--color-surface-raised, #fff); color: var(--color-text, inherit); max-width: 100%;
+  }
+  .tabs { display: flex; gap: .5rem; margin-bottom: .75rem; flex-wrap: wrap; }
+  button.tab[aria-pressed="true"] { border-color: var(--color-accent, #0c625c); background: color-mix(in srgb, var(--color-accent, #0c625c) 14%, transparent); }
+  label.check { display: flex; gap: .5rem; align-items: center; margin-block: .6rem; }
   input[aria-invalid="true"] { border-color: var(--color-problem, #c00); }
   input:focus-visible { outline: 2px solid var(--color-accent, #0c625c); outline-offset: 1px; }
   button {
@@ -165,9 +180,10 @@ function stateText(raw) {
 }
 
 class BambuPage extends HTMLElement {
-  data = null; // {printers}
+  data = null; // {printers, cloud}
   message = null; // {kind: 'error' | 'ok', text}
   confirmSerial = null; // serial waiting for the removal confirmation
+  confirmLogout = false;
 
   async connectedCallback() {
     this.attachShadow({ mode: 'open' });
@@ -192,9 +208,77 @@ class BambuPage extends HTMLElement {
 
   render() {
     const parts = [el('style', { textContent: style }), ...messageNodes(this.message)];
-    if (this.data) parts.push(this.table(sortedByName(this.data.printers)));
+    if (this.data) parts.push(this.cloudBlock(this.data.cloud), this.table(sortedByName(this.data.printers)));
     parts.push(el('p', {}, button(tr('bambulab.ui.refresh'), () => this.refresh())));
     this.shadowRoot.replaceChildren(...parts);
+  }
+
+  /** The Bambu cloud login: state, hint where to log in, logout. No token is ever shown. */
+  cloudBlock(cloud) {
+    const c = cloud || { logged_in: false };
+    const who = c.account || tr('bambulab.ui.cloud.token_login');
+    const kids = [el('h3', { textContent: tr('bambulab.ui.cloud.title') })];
+    if (!c.logged_in) {
+      kids.push(el('p', { className: 'meta', textContent: tr('bambulab.ui.cloud.off') }));
+    } else if (c.expired) {
+      kids.push(el('p', { className: 'notice', role: 'alert', textContent: tr('bambulab.ui.cloud.expired', { who }) }));
+    } else {
+      kids.push(el('p', { textContent: tr('bambulab.ui.cloud.on', { who, region: tr(REGIONS[c.region] || 'bambulab.add.cloud.region_world') }) }));
+      if (c.expires) kids.push(el('p', { className: 'meta', textContent: tr('bambulab.ui.cloud.expires', { date: new Date(c.expires).toLocaleDateString() }) }));
+    }
+    kids.push(el('p', { className: 'meta', textContent: tr('bambulab.ui.cloud.hint') }));
+    if (c.logged_in) {
+      kids.push(this.confirmLogout
+        ? el('p', { className: 'row' }, el('span', { textContent: tr('bambulab.ui.cloud.logout_confirm') }),
+          button(tr('bambulab.ui.cloud.logout_yes'), () => this.logout(), 'danger'),
+          button(tr('bambulab.ui.remove_no'), () => { this.confirmLogout = false; this.render(); }))
+        : el('p', {}, button(tr('bambulab.ui.cloud.logout'), () => { this.confirmLogout = true; this.render(); })));
+    }
+    return el('section', {}, ...kids);
+  }
+
+  async logout() {
+    this.confirmLogout = false;
+    this.message = null;
+    try {
+      await call('cloud_logout');
+      this.message = { kind: 'ok', text: tr('bambulab.ui.cloud.logged_out') };
+    } catch (e) {
+      this.message = { kind: 'error', text: errorText(e) };
+    }
+    await this.refresh(true);
+  }
+
+  /** The connection mode of a printer: a select with the modes it can use. */
+  modeCell(p) {
+    const cloudOk = this.data.cloud && this.data.cloud.logged_in;
+    const modes = [];
+    if (p.has_local) modes.push('local');
+    if (cloudOk || p.mode === 'cloud') modes.push('cloud');
+    if (p.has_local && cloudOk) modes.push('auto');
+    if (!modes.includes(p.mode)) modes.push(p.mode);
+    const select = el('select', { title: tr('bambulab.ui.col.mode') });
+    for (const m of modes) {
+      const o = el('option', { value: m, textContent: tr(MODES[m]) });
+      o.selected = m === p.mode;
+      select.append(o);
+    }
+    select.disabled = modes.length < 2;
+    select.addEventListener('change', () => this.setMode(p, select.value));
+    const kids = [select];
+    if (p.transport) kids.push(el('span', { className: 'meta', textContent: ` ${tr(VIA[p.transport])}` }));
+    return el('td', {}, ...kids);
+  }
+
+  async setMode(p, mode) {
+    this.message = null;
+    try {
+      await call('set_mode', { serial: p.serial, mode });
+      this.message = { kind: 'ok', text: tr('bambulab.ui.mode_set', { name: p.name, mode: tr(MODES[mode]) }) };
+    } catch (e) {
+      this.message = { kind: 'error', text: errorText(e) };
+    }
+    await this.refresh(true);
   }
 
   table(list) {
@@ -204,13 +288,14 @@ class BambuPage extends HTMLElement {
       el('td', { textContent: p.name }),
       el('td', { textContent: p.model }),
       el('td', { className: 'mono', textContent: p.serial }),
-      el('td', { textContent: p.host }),
+      this.modeCell(p),
+      el('td', { textContent: p.host || '–' }),
       el('td', { textContent: tr(p.online ? 'bambulab.ui.online.yes' : 'bambulab.ui.online.no') }),
       el('td', { textContent: stateText(p.state) }),
-      el('td', { className: 'mono meta', title: p.fingerprint, textContent: p.fingerprint.slice(0, 11) + '…' }),
+      el('td', { className: 'mono meta', title: p.fingerprint, textContent: p.fingerprint ? p.fingerprint.slice(0, 11) + '…' : '–' }),
       el('td', { className: 'actions' }, ...this.actionsOf(p))));
     return el('div', { className: 'table-wrap' }, el('table', {},
-      el('thead', {}, el('tr', {}, th('bambulab.ui.col.name'), th('bambulab.ui.col.model'), th('bambulab.ui.col.serial'), th('bambulab.ui.col.host'),
+      el('thead', {}, el('tr', {}, th('bambulab.ui.col.name'), th('bambulab.ui.col.model'), th('bambulab.ui.col.serial'), th('bambulab.ui.col.mode'), th('bambulab.ui.col.host'),
         th('bambulab.ui.col.online'), th('bambulab.ui.col.state'), th('bambulab.ui.col.cert'), el('th'))),
       el('tbody', {}, ...rows)));
   }
@@ -258,12 +343,36 @@ class BambuAddPage extends HTMLElement {
   result = null; // {fingerprint, warning} of the last success
   detailsOpen = false;
   inputs = {};
+  tab = 'lan'; // 'lan' (search on the network) or 'cloud'
+  cloud = null; // {logged_in, expired, ...} from cloud_status
+  autoFallback = false; // add the printer with the cloud as a fallback
+  pane = null;
 
   async connectedCallback() {
     this.attachShadow({ mode: 'open' });
     await loadTexts();
+    this.pane = document.createElement('bambu-cloud-pane');
+    this.pane.addEventListener('cloud-changed', () => this.loadCloud());
     this.render();
-    await this.search();
+    await Promise.all([this.loadCloud(), this.search()]);
+  }
+
+  async loadCloud() {
+    try {
+      this.cloud = await call('cloud_status');
+    } catch {
+      this.cloud = null;
+    }
+    this.render();
+  }
+
+  tabs() {
+    const tab = (id, key) => {
+      const b = button(tr(key), () => { this.tab = id; this.render(); }, 'tab');
+      b.setAttribute('aria-pressed', String(this.tab === id));
+      return b;
+    };
+    return el('div', { className: 'tabs' }, tab('lan', 'bambulab.add.tab.lan'), tab('cloud', 'bambulab.add.tab.cloud'));
   }
 
   async search() {
@@ -340,12 +449,24 @@ class BambuAddPage extends HTMLElement {
       resultNodes.push(el('p', { className: 'meta mono', textContent: tr('bambulab.add.fingerprint', { fp: this.result.fingerprint }) }));
       if (this.result.warning === 'no_data') resultNodes.push(el('p', { className: 'notice', role: 'status', textContent: tr('bambulab.add.warning_no_data') }));
     }
-    this.shadowRoot.replaceChildren(el('style', { textContent: style }), ...messageNodes(this.message), ...resultNodes,
+    if (this.tab === 'cloud') {
+      this.shadowRoot.replaceChildren(el('style', { textContent: style }), this.tabs(), this.pane);
+      return;
+    }
+    const nodes = [el('style', { textContent: style }), this.tabs(), ...messageNodes(this.message), ...resultNodes,
       el('p', { className: 'meta', textContent: tr('bambulab.add.intro') }),
       this.foundList(), el('p', {}, rescan),
       this.field('access_code', 'bambulab.add.access_code', { placeholder: '12345678' }),
       el('p', { className: 'meta', textContent: tr('bambulab.add.access_hint') }),
-      details, el('div', { className: 'row' }, submit));
+      details];
+    if (this.cloud && this.cloud.logged_in && !this.cloud.expired) {
+      const box = el('input', { type: 'checkbox', id: 'f-auto', checked: this.autoFallback });
+      box.disabled = this.busy;
+      box.addEventListener('change', () => { this.autoFallback = box.checked; });
+      nodes.push(el('label', { className: 'check', htmlFor: 'f-auto' }, box, el('span', { textContent: tr('bambulab.add.auto_fallback') })));
+    }
+    nodes.push(el('div', { className: 'row' }, submit));
+    this.shadowRoot.replaceChildren(...nodes);
   }
 
   async submit() {
@@ -369,9 +490,10 @@ class BambuAddPage extends HTMLElement {
     }
     this.busy = true;
     this.render();
+    const mode = this.autoFallback && this.cloud && this.cloud.logged_in ? 'auto' : 'local';
     const payload = manual
-      ? { serial: v.serial.trim(), host: v.host.trim(), name: v.name.trim(), access_code: v.access_code, model: '' }
-      : { serial: pick.serial, host: pick.host, name: v.name.trim() || pick.name, access_code: v.access_code, model: pick.model_code || '' };
+      ? { serial: v.serial.trim(), host: v.host.trim(), name: v.name.trim(), access_code: v.access_code, model: '', mode }
+      : { serial: pick.serial, host: pick.host, name: v.name.trim() || pick.name, access_code: v.access_code, model: pick.model_code || '', mode };
     try {
       const added = await call('add', payload);
       this.message = { kind: 'ok', text: tr('bambulab.add.success', { name: added.name, host: added.host }) };
@@ -389,3 +511,284 @@ class BambuAddPage extends HTMLElement {
 }
 
 if (!customElements.get('bambu-add-page')) customElements.define('bambu-add-page', BambuAddPage);
+
+
+const emptyCloud = () => ({ region: 'world', email: '', password: '', token: '', code: '' });
+
+/**
+ * The Bambu cloud inside the "Gerät hinzufügen" dialog: log in (e-mail and
+ * password, then the code or 2FA code the cloud asks for, or paste an access
+ * token), then pick printers of the account. The password is sent once and
+ * cleared at once; the page never sees a token. No <form>: the sandbox frame
+ * does not allow submitting, buttons and Enter call the actions directly.
+ */
+class BambuCloudPane extends HTMLElement {
+  values = emptyCloud();
+  status = null; // cloud_status
+  step = 'login'; // 'login' | 'token' | 'code' | 'tfa'
+  session = '';
+  sms = false;
+  devices = null; // null: not loaded
+  busy = false;
+  message = null;
+  notice = '';
+  inputs = {};
+
+  async connectedCallback() {
+    this.attachShadow({ mode: 'open' });
+    await loadTexts();
+    this.render();
+    await this.loadStatus();
+  }
+
+  async loadStatus() {
+    try {
+      this.status = await call('cloud_status');
+      if (this.status.logged_in && !this.status.expired) await this.loadDevices(false);
+    } catch (e) {
+      this.message = { kind: 'error', text: errorText(e) };
+    }
+    this.render();
+  }
+
+  async loadDevices(refresh) {
+    try {
+      const res = await call('cloud_devices', { refresh });
+      this.devices = sortedByName(res.printers);
+    } catch (e) {
+      this.devices = [];
+      this.message = { kind: 'error', text: errorText(e) };
+    }
+  }
+
+  changed() {
+    this.dispatchEvent(new CustomEvent('cloud-changed', { bubbles: true, composed: true }));
+  }
+
+  input(name, labelKey, props = {}) {
+    const id = `c-${name}`;
+    const input = el('input', { id, type: 'text', value: this.values[name], autocomplete: 'off', spellcheck: false, ...props });
+    input.disabled = this.busy;
+    this.inputs[name] = input;
+    input.addEventListener('input', () => { this.values[name] = input.value; });
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); this.submit(); }
+    });
+    return el('label', { className: 'field', htmlFor: id }, el('span', { className: 'meta', textContent: tr(labelKey) }), input);
+  }
+
+  regionField() {
+    const select = el('select', { id: 'c-region' });
+    for (const r of ['world', 'china']) {
+      const o = el('option', { value: r, textContent: tr(REGIONS[r]) });
+      o.selected = this.values.region === r;
+      select.append(o);
+    }
+    select.disabled = this.busy;
+    select.addEventListener('change', () => { this.values.region = select.value; });
+    return el('label', { className: 'field', htmlFor: 'c-region' }, el('span', { className: 'meta', textContent: tr('bambulab.add.cloud.region') }), select);
+  }
+
+  render() {
+    const parts = [el('style', { textContent: style }), ...messageNodes(this.message)];
+    if (this.notice) parts.push(el('p', { className: 'notice', role: 'status', textContent: this.notice }));
+    const s = this.status;
+    if (s === null) {
+      parts.push(el('p', { className: 'meta', role: 'status', textContent: tr('bambulab.add.searching') }));
+    } else if (s.logged_in && !s.expired) {
+      parts.push(...this.deviceList());
+    } else {
+      if (s.logged_in && s.expired) parts.push(el('p', { className: 'notice', role: 'alert', textContent: tr('bambulab.add.cloud.expired') }));
+      parts.push(...this.loginSteps());
+    }
+    this.shadowRoot.replaceChildren(...parts);
+  }
+
+  loginSteps() {
+    const go = (key, primary = true) => {
+      const b = button(tr(this.busy ? 'bambulab.add.cloud.busy' : key), () => this.submit(), primary ? 'primary' : '');
+      b.disabled = this.busy;
+      return b;
+    };
+    const link = (key, fn) => {
+      const b = button(tr(key), fn);
+      b.disabled = this.busy;
+      return b;
+    };
+    if (this.step === 'code' || this.step === 'tfa') {
+      const tfa = this.step === 'tfa';
+      return [
+        el('p', { className: 'meta', textContent: tr(tfa ? 'bambulab.add.cloud.tfa_intro' : this.sms ? 'bambulab.add.cloud.code_intro_sms' : 'bambulab.add.cloud.code_intro') }),
+        this.input('code', tfa ? 'bambulab.add.cloud.tfa_code' : 'bambulab.add.cloud.code', { inputMode: 'numeric', placeholder: '123456', maxLength: 12 }),
+        el('div', { className: 'row' }, go('bambulab.add.cloud.confirm'),
+          link('bambulab.add.cloud.resend', () => this.resend()),
+          link('bambulab.add.cloud.cancel', () => this.reset()))];
+    }
+    if (this.step === 'token') {
+      return [
+        el('p', { className: 'meta', textContent: tr('bambulab.add.cloud.token_intro') }),
+        this.regionField(),
+        this.input('token', 'bambulab.add.cloud.token', { type: 'password', autocomplete: 'off' }),
+        el('div', { className: 'row' }, go('bambulab.add.cloud.token_submit'),
+          link('bambulab.add.cloud.back', () => { this.step = 'login'; this.message = null; this.render(); }))];
+    }
+    return [
+      el('p', { className: 'meta', textContent: tr('bambulab.add.cloud.intro') }),
+      this.regionField(),
+      this.input('email', 'bambulab.add.cloud.email', { type: 'text', autocomplete: 'username', placeholder: 'name@example.com' }),
+      this.input('password', 'bambulab.add.cloud.password', { type: 'password', autocomplete: 'current-password' }),
+      el('p', { className: 'meta', textContent: tr('bambulab.add.cloud.password_hint') }),
+      el('div', { className: 'row' }, go('bambulab.add.cloud.login'),
+        link('bambulab.add.cloud.use_token', () => { this.step = 'token'; this.message = null; this.render(); })),
+      el('p', { className: 'meta', textContent: tr('bambulab.add.cloud.privacy') })];
+  }
+
+  deviceList() {
+    const s = this.status;
+    const who = s.account || tr('bambulab.ui.cloud.token_login');
+    const kids = [el('p', { textContent: tr('bambulab.ui.cloud.on', { who, region: tr(REGIONS[s.region] || REGIONS.world) }) }),
+      el('p', { className: 'meta', textContent: tr('bambulab.add.cloud.lan_only') })];
+    if (this.devices === null) {
+      kids.push(el('p', { className: 'meta', role: 'status', textContent: tr('bambulab.add.searching') }));
+    } else if (this.devices.length === 0) {
+      kids.push(el('p', { className: 'notice', role: 'status', textContent: tr('bambulab.add.cloud.none') }));
+    } else {
+      const items = this.devices.map((p) => {
+        const label = el('span', {}, el('strong', { textContent: p.name || p.serial }),
+          el('span', { className: 'meta', textContent: ` ${p.model ? p.model + ', ' : ''}${p.serial}, ${tr(p.online ? 'bambulab.add.cloud.online' : 'bambulab.add.cloud.offline')}` }));
+        const action = p.added
+          ? el('span', { className: 'meta', textContent: tr('bambulab.add.added_tag') })
+          : button(tr('bambulab.add.cloud.add'), () => this.addPrinter(p));
+        if (action.tagName === 'BUTTON') action.disabled = this.busy;
+        return el('li', {}, label, action);
+      });
+      kids.push(el('ul', { className: 'found' }, ...items));
+    }
+    const refresh = button(tr('bambulab.ui.refresh'), () => this.refreshDevices());
+    refresh.disabled = this.busy;
+    kids.push(el('p', {}, refresh));
+    return kids;
+  }
+
+  reset() {
+    this.step = 'login';
+    this.session = '';
+    this.values.code = '';
+    this.values.password = '';
+    this.message = null;
+    this.render();
+  }
+
+  async refreshDevices() {
+    this.busy = true;
+    this.message = null;
+    this.render();
+    await this.loadDevices(true);
+    this.busy = false;
+    this.render();
+  }
+
+  async addPrinter(p) {
+    this.busy = true;
+    this.message = null;
+    this.notice = '';
+    this.render();
+    try {
+      const added = await call('add_cloud', { serial: p.serial });
+      this.message = { kind: 'ok', text: tr('bambulab.add.cloud.added', { name: added.name }) };
+      this.devices = this.devices.map((d) => (d.serial === p.serial ? { ...d, added: true } : d));
+    } catch (e) {
+      this.message = { kind: 'error', text: errorText(e) };
+    }
+    this.busy = false;
+    this.render();
+  }
+
+  async resend() {
+    if (this.busy) return;
+    this.busy = true;
+    this.message = null;
+    this.render();
+    try {
+      const res = await call('cloud_resend', { session: this.session });
+      this.step = 'code';
+      this.sms = !!res.sms;
+      this.notice = tr('bambulab.add.cloud.resent');
+    } catch (e) {
+      this.message = { kind: 'error', text: errorText(e) };
+    }
+    this.busy = false;
+    this.render();
+  }
+
+  /** The reply of a login step: done, or the next step. */
+  handle(res) {
+    this.values.password = '';
+    this.values.token = '';
+    this.values.code = '';
+    if (res.status === 'ok') {
+      this.status = res;
+      this.step = 'login';
+      this.session = '';
+      this.notice = '';
+      this.devices = null;
+      this.changed();
+      return true;
+    }
+    this.session = res.session;
+    this.sms = !!res.sms;
+    this.step = res.status === 'tfa_required' ? 'tfa' : 'code';
+    this.notice = res.fallback ? tr('bambulab.add.cloud.tfa_fallback') : '';
+    return false;
+  }
+
+  async submit() {
+    if (this.busy) return;
+    this.message = null;
+    this.notice = '';
+    const v = this.values;
+    let name;
+    let payload;
+    if (this.step === 'code' || this.step === 'tfa') {
+      if (!/^[0-9A-Za-z]{4,12}$/.test(v.code.trim())) {
+        this.message = { kind: 'error', text: tr('bambulab.val.code') };
+        this.render();
+        return;
+      }
+      name = 'cloud_verify';
+      payload = { session: this.session, code: v.code.trim() };
+    } else if (this.step === 'token') {
+      if (!/^[A-Za-z0-9._~+\/=-]{20,4096}$/.test(v.token.trim().replace(/^Bearer /, ''))) {
+        this.message = { kind: 'error', text: tr('bambulab.val.token') };
+        this.render();
+        return;
+      }
+      name = 'cloud_token';
+      payload = { region: v.region, token: v.token.trim() };
+    } else {
+      const email = v.email.trim();
+      if (email.length < 3 || /\s/.test(email) || (!email.includes('@') && v.region !== 'china')) {
+        this.message = { kind: 'error', text: tr('bambulab.val.email') };
+        this.render();
+        return;
+      }
+      name = 'cloud_login';
+      payload = { region: v.region, email, password: v.password };
+    }
+    this.busy = true;
+    this.render();
+    let done = false;
+    try {
+      const res = await call(name, payload);
+      done = this.handle(res);
+    } catch (e) {
+      this.message = { kind: 'error', text: errorText(e) };
+      if (['session_expired'].includes(errorCode(e))) this.step = 'login';
+    }
+    if (done) await this.loadDevices(false);
+    this.busy = false;
+    this.render();
+  }
+}
+
+if (!customElements.get('bambu-cloud-pane')) customElements.define('bambu-cloud-pane', BambuCloudPane);
