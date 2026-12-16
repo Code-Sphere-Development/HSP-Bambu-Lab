@@ -1,5 +1,6 @@
-// Command plugin-bambulab connects HomeSphere to Bambu Lab 3D printers in
-// LAN mode (MQTT over TLS on the printer, see plugin/plugin.yaml).
+// Command plugin-bambulab connects HomeSphere to Bambu Lab 3D printers: in
+// LAN mode (MQTT over TLS on the printer) and through the Bambu cloud (see
+// plugin/plugin.yaml).
 package main
 
 import (
@@ -32,8 +33,14 @@ type handler struct {
 	addMu   sync.Mutex          // one add at a time
 	scanMu  sync.Mutex          // one network search at a time
 
+	cl *cloudState // the Bambu account (cloud.go)
+
 	// Seams (zero values select the real ones).
 	link        linker
+	cloudLink   linker                        // cloud broker, a *cloudLinker if nil
+	cloudAPIFn  func(region string) *cloudAPI // HTTP client of a region
+	nowFn       func() time.Time
+	localRetry  time.Duration // how often an automatic printer on the cloud tries its local way, 5 min if zero
 	scan        scanner
 	backoffBase time.Duration // first reconnect delay, 2 s if zero
 	cmdRefresh  time.Duration // second status request after a command, 2 s if zero
@@ -65,7 +72,11 @@ func (h *handler) start(ctx context.Context, out sink, raw json.RawMessage) erro
 	if h.link == nil {
 		h.link = pahoLinker{}
 	}
+	if h.cloudLink == nil {
+		h.cloudLink = &cloudLinker{h: h}
+	}
 	h.mu.Unlock()
+	h.loadCloud()
 	specs, skipped, err := store{h.dataDir}.load()
 	if err != nil {
 		out.Logf("warn", "reading the stored printers failed: %v", err)

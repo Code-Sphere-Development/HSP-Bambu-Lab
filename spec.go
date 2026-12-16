@@ -20,7 +20,32 @@ type spec struct {
 	AccessCode  string
 	Fingerprint string // pinned SHA-256 of the printer's certificate (AA:BB:...)
 	Model       string // model code from the network search ("C12"), "" if unknown
+	// Mode is how the printer is reached: modeLocal (also ""), modeCloud or
+	// modeAuto (local first, the cloud as fallback). A cloud-only printer has
+	// no Host, AccessCode and Fingerprint.
+	Mode string
 }
+
+// Connection modes of a printer.
+const (
+	modeLocal = "local"
+	modeCloud = "cloud"
+	modeAuto  = "auto"
+)
+
+func validMode(m string) bool { return m == modeLocal || m == modeCloud || m == modeAuto }
+
+// mode returns the connection mode; printers stored before the cloud
+// existed have none and are local.
+func (s spec) mode() string {
+	if s.Mode == "" {
+		return modeLocal
+	}
+	return s.Mode
+}
+
+// hasLocal says whether the printer has what a local connection needs.
+func (s spec) hasLocal() bool { return s.Host != "" && s.AccessCode != "" && s.Fingerprint != "" }
 
 const (
 	maxNameLen  = 64
@@ -138,4 +163,25 @@ func defaultName(s spec) string {
 		return "Bambu " + tail
 	}
 	return "Bambu " + m + " " + tail
+}
+
+// buildCloudSpec validates a printer that is reached through the cloud only.
+func buildCloudSpec(serial, name, model string) (spec, error) {
+	sn, err := normalizeSerial(serial)
+	if err != nil {
+		return spec{}, err
+	}
+	name = strings.TrimSpace(name)
+	if err := validName(name); err != nil {
+		return spec{}, err
+	}
+	model = strings.TrimSpace(model)
+	if len(model) > 16 || strings.ContainsAny(model, " \t\r\n") {
+		model = ""
+	}
+	s := spec{Serial: sn, Name: name, Model: model, Mode: modeCloud}
+	if s.Name == "" {
+		s.Name = defaultName(s)
+	}
+	return s, nil
 }

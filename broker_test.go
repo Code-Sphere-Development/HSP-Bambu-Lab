@@ -42,8 +42,9 @@ func newBroker(t *testing.T, user, password, allowSN string) *miniBroker {
 		t.Fatal(err)
 	}
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: allowSN},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		BasicConstraintsValid: true, IsCA: true}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +57,24 @@ func newBroker(t *testing.T, user, password, allowSN string) *miniBroker {
 	go b.accept()
 	t.Cleanup(b.close)
 	return b
+}
+
+// pool trusts the broker's certificate (for the cloud connection, which
+// verifies normally).
+func (b *miniBroker) pool() *x509.CertPool {
+	cert, err := x509.ParseCertificate(b.certDER)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	p := x509.NewCertPool()
+	p.AddCert(cert)
+	return p
+}
+
+func (b *miniBroker) connCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.conns)
 }
 
 func (b *miniBroker) port() string { _, p, _ := net.SplitHostPort(b.ln.Addr().String()); return p }

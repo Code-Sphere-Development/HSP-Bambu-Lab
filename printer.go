@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +17,15 @@ import (
 )
 
 var pushAll = []byte(`{"pushing":{"sequence_id":"0","command":"pushall"}}`)
+
+// getVersion asks for the firmware and module versions (pybambu commands.py
+// GET_VERSION). Sent on the cloud connection with the first pushall; the
+// plugin does not evaluate the answer yet.
+var getVersion = []byte(`{"info":{"sequence_id":"0","command":"get_version"}}`)
+
+// cloudMinRefresh is the shortest interval of full status requests over the
+// cloud, which should not be asked in short loops.
+const cloudMinRefresh = 2 * time.Minute
 
 var seqCounter atomic.Uint64
 
@@ -33,6 +45,8 @@ type printer struct {
 	sent      map[string]string // last report per capability
 	warned    string            // error class already logged, "" if none
 	fails     int               // failed attempts in a row
+	transport string            // modeLocal or modeCloud while connected
+	peerDown  bool              // cloud only: the cloud says the printer itself is offline
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -46,18 +60,47 @@ func (h *handler) startPrinter(sp spec) *printer {
 	h.printer[sp.Serial] = p
 	h.mu.Unlock()
 	p.flush() // the device appears at once, unavailable until connected
+	done := p.done
 	go func() {
-		defer close(p.done)
+		defer close(done)
 		p.run(ctx)
 	}()
 	return p
 }
 
+// restart reconnects the printer (new mode, new login) without removing the
+// device: history and assignments stay.
+func (p *printer) restart() {
+	p.mu.Lock()
+	cancel, done := p.cancel, p.done
+	p.mu.Unlock()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
+	ctx, cancel2 := context.WithCancel(p.h.ctx)
+	p.mu.Lock()
+	p.cancel, p.done = cancel2, make(chan struct{})
+	p.connected, p.conn, p.transport, p.peerDown = false, nil, "", false
+	p.reason = pluginsdk.ReasonNoResponse
+	d := p.done
+	p.mu.Unlock()
+	p.flush()
+	go func() {
+		defer close(d)
+		p.run(ctx)
+	}()
+}
+
 // stop ends the connection and removes the device.
 func (p *printer) stop() {
-	p.cancel()
+	p.mu.Lock()
+	cancel, done := p.cancel, p.done
+	p.mu.Unlock()
+	cancel()
 	select {
-	case <-p.done:
+	case <-done:
 	case <-time.After(5 * time.Second):
 	}
 	if err := p.h.out.RemoveDevice(p.snapshot().extID()); err != nil {
@@ -96,6 +139,11 @@ func (p *printer) flush() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	d := defs(p.spec, p.h.locale, p.st)
+	viaCloud := p.transport == modeCloud
+	peerDown := viaCloud && p.peerDown
+	// Over the cloud a printer with authorization control ignores unsigned
+	// commands; the plugin does not sign, so the controls are not offered.
+	locked := viaCloud && p.st.signatureRequired()
 	if sig := signature(d); sig != p.sig {
 		if err := p.h.out.UpsertDevice(p.device(d)); err != nil {
 			p.h.out.Logf("warn", "reporting %s failed: %v", p.spec.Name, err)
@@ -111,9 +159,13 @@ func (p *printer) flush() {
 		)
 		switch {
 		case c.cap.Key == "online":
-			avail, rep = pluginsdk.Available, map[string]any{"on": p.connected}
+			avail, rep = pluginsdk.Available, map[string]any{"on": p.connected && !peerDown}
 		case !p.connected:
 			avail, reason = pluginsdk.Unavailable, p.reason
+		case peerDown:
+			avail, reason = pluginsdk.Unavailable, text(p.h.locale, "reason_peer_offline")
+		case locked && isControl(c.cap.Type):
+			avail, reason = pluginsdk.Unavailable, text(p.h.locale, "reason_locked")
 		case c.state == nil:
 			avail = pluginsdk.Available
 		default:
@@ -134,12 +186,65 @@ func (p *printer) flush() {
 	}
 }
 
+func isControl(t string) bool {
+	return t == pluginsdk.TypeSwitch || t == pluginsdk.TypeButton || t == pluginsdk.TypeSelect
+}
+
 func (p *printer) onMessage(payload []byte) {
+	if ev := cloudEventName(payload); ev != "" {
+		p.onCloudEvent(ev)
+		return
+	}
 	p.mu.Lock()
 	ok := p.st.apply(payload)
+	if ok {
+		p.peerDown = false
+	}
 	p.mu.Unlock()
 	if ok {
 		p.flush()
+	}
+}
+
+// cloudEventName returns the name of a broker event ({"event":{"event":
+// "client.connected"}}, pybambu bambu_client.py on_message), "" for any
+// other payload. The cloud broker sends them when the printer connects to or
+// leaves the cloud.
+func cloudEventName(payload []byte) string {
+	if len(payload) > 4096 || !bytes.Contains(payload, []byte(`"event"`)) {
+		return ""
+	}
+	var m struct {
+		Event *struct {
+			Event string `json:"event"`
+		} `json:"event"`
+	}
+	if json.Unmarshal(payload, &m) != nil || m.Event == nil {
+		return ""
+	}
+	return m.Event.Event
+}
+
+func (p *printer) onCloudEvent(ev string) {
+	p.mu.Lock()
+	if p.transport != modeCloud {
+		p.mu.Unlock()
+		return
+	}
+	c := p.conn
+	switch ev {
+	case "client.disconnected":
+		p.peerDown = true
+	case "client.connected":
+		p.peerDown = false
+	default:
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
+	p.flush()
+	if ev == "client.connected" && c != nil {
+		_ = c.publish(pushAll)
 	}
 }
 
@@ -166,16 +271,30 @@ func (p *printer) recovered() {
 	}
 }
 
-func (p *printer) setDown(class string) {
+// setDown marks the printer unreachable. via is the transport whose failure
+// is reported; class says why.
+func (p *printer) setDown(class, via string) {
 	reason := pluginsdk.ReasonNoResponse
 	switch class {
 	case "auth":
 		reason = text(p.h.locale, "reason_auth")
 	case "pin":
 		reason = text(p.h.locale, "reason_pin")
+	case "cloudlogin":
+		reason = text(p.h.locale, "reason_cloud_login")
+	case "cloudauth":
+		reason = text(p.h.locale, "reason_cloud_auth")
+	case "subscribe":
+		if via == modeCloud {
+			reason = text(p.h.locale, "reason_cloud_unbound")
+		}
+	default:
+		if via == modeCloud {
+			reason = text(p.h.locale, "reason_cloud_net")
+		}
 	}
 	p.mu.Lock()
-	p.connected, p.conn, p.reason = false, nil, reason
+	p.connected, p.conn, p.reason, p.transport, p.peerDown = false, nil, reason, "", false
 	p.mu.Unlock()
 	p.flush()
 }
@@ -203,40 +322,114 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// sleepWake is sleep that also ends when the cloud login changes: a printer
+// waiting for a login should not sleep through it.
+func sleepWake(ctx context.Context, d time.Duration, wake <-chan struct{}) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-wake:
+		return true
+	case <-t.C:
+		return true
+	}
+}
+
+// transports lists the ways to reach the printer in the order they are tried.
+func transports(sp spec) []string {
+	switch sp.mode() {
+	case modeCloud:
+		return []string{modeCloud}
+	case modeAuto:
+		if sp.hasLocal() {
+			return []string{modeLocal, modeCloud}
+		}
+		return []string{modeCloud}
+	}
+	return []string{modeLocal}
+}
+
+func (p *printer) linkFor(transport string) linker {
+	if transport == modeCloud {
+		return p.h.cloudLinker()
+	}
+	return p.h.link
+}
+
+func (p *printer) callbacksFor(lost chan error) callbacks {
+	return callbacks{
+		message: p.onMessage,
+		lost: func(err error) {
+			select {
+			case lost <- err:
+			default:
+			}
+		},
+	}
+}
+
+// refreshInterval: the cloud is asked less often than the printer itself.
+func (p *printer) refreshInterval(transport string) time.Duration {
+	d := p.h.config().refreshEvery()
+	if transport == modeCloud && d < cloudMinRefresh {
+		d = cloudMinRefresh
+	}
+	return d
+}
+
 // run keeps the printer connected until ctx ends: connect, request the full
 // status, refresh it regularly, reconnect with growing delay.
 func (p *printer) run(ctx context.Context) {
 	attempt := 0
 	for ctx.Err() == nil {
-		lost := make(chan error, 1)
 		sp := p.snapshot()
-		c, _, err := p.h.link.dial(ctx, sp, callbacks{
-			message: p.onMessage,
-			lost: func(err error) {
-				select {
-				case lost <- err:
-				default:
+		order := transports(sp)
+		lost := make(chan error, 1)
+		var (
+			c       conn
+			via     string
+			shown   error  // the failure that is reported
+			shownTr string // its transport
+			localEr error  // failure of the local attempt
+		)
+		wake := p.h.cloudWake()
+		for _, tr := range order {
+			cc, _, err := p.linkFor(tr).dial(ctx, sp, p.callbacksFor(lost))
+			if ctx.Err() != nil {
+				if cc != nil {
+					cc.close()
 				}
-			},
-		})
-		if ctx.Err() != nil {
-			if c != nil {
-				c.close()
+				return
 			}
-			return
-		}
-		if err != nil {
+			if err == nil {
+				c, via = cc, tr
+				break
+			}
 			class := errClass(err)
-			p.warn(class, describe(err))
-			p.setDown(class)
+			if tr == modeCloud {
+				p.warn("cloud-"+class, "cloud: "+describe(err))
+			} else {
+				p.warn(class, describe(err))
+				localEr = err
+			}
+			// With both ways failing the local error is the one shown.
+			if shown == nil || tr == modeLocal {
+				shown, shownTr = err, tr
+			}
+		}
+		if c == nil {
+			class := errClass(shown)
+			p.setDown(class, shownTr)
 			p.mu.Lock()
 			p.fails++
-			relocate := class == "net" && p.fails%4 == 0
+			relocate := localEr != nil && errClass(localEr) == "net" && p.fails%4 == 0
 			p.mu.Unlock()
 			if relocate {
 				p.relocate(ctx)
 			}
-			if !sleep(ctx, p.backoff(attempt)) {
+			if !sleepWake(ctx, p.backoff(attempt), wake) {
 				return
 			}
 			attempt++
@@ -244,27 +437,61 @@ func (p *printer) run(ctx context.Context) {
 		}
 		attempt = 0
 		p.mu.Lock()
-		p.conn, p.connected, p.reason = c, true, ""
+		p.conn, p.connected, p.reason, p.transport, p.peerDown = c, true, "", via, false
 		p.mu.Unlock()
 		p.recovered()
 		p.flush()
+		if via == modeCloud {
+			_ = c.publish(getVersion)
+		}
 		_ = c.publish(pushAll)
-		tick := time.NewTicker(p.h.config().refreshEvery())
+		tick := time.NewTicker(p.refreshInterval(via))
+		// An automatic printer on the cloud looks for its local way now and then.
+		var localTick *time.Ticker
+		var localC <-chan time.Time
+		if via == modeCloud && sp.mode() == modeAuto && sp.hasLocal() {
+			localTick = time.NewTicker(p.h.localRetryEvery())
+			localC = localTick.C
+		}
+		stopTickers := func() {
+			tick.Stop()
+			if localTick != nil {
+				localTick.Stop()
+			}
+		}
 		stay := true
 		for stay {
 			select {
 			case <-ctx.Done():
-				tick.Stop()
+				stopTickers()
 				c.close()
 				return
 			case err := <-lost:
-				tick.Stop()
+				stopTickers()
 				c.close()
 				p.warn("lost", fmt.Sprintf("connection lost: %v", err))
-				p.setDown("net")
+				p.setDown("net", via)
 				stay = false
 			case <-tick.C:
 				_ = c.publish(pushAll)
+			case <-localC:
+				lost2 := make(chan error, 1)
+				c2, _, err := p.h.link.dial(ctx, p.snapshot(), p.callbacksFor(lost2))
+				if err != nil {
+					break
+				}
+				old := c
+				p.mu.Lock()
+				p.conn, p.transport, p.peerDown = c2, modeLocal, false
+				p.mu.Unlock()
+				c, lost, via = c2, lost2, modeLocal
+				old.close()
+				localTick.Stop()
+				localTick, localC = nil, nil
+				tick.Reset(p.refreshInterval(via))
+				p.h.out.Logf("info", "%s: reached the printer locally again", sp.Name)
+				_ = c.publish(pushAll)
+				p.flush()
 			}
 		}
 		if !sleep(ctx, p.backoff(0)) {
@@ -303,13 +530,28 @@ func (h *handler) Command(_ context.Context, extCapID, name string, args map[str
 	p.mu.Lock()
 	c, connected := p.conn, p.connected
 	lightOn, _ := p.st.light()
+	viaCloud := p.transport == modeCloud
+	locked := viaCloud && p.st.signatureRequired()
+	peerDown := viaCloud && p.peerDown
 	p.mu.Unlock()
 	payload, err := buildCommand(key, name, args, lightOn)
 	if err != nil {
 		return err
 	}
-	if c == nil || !connected {
+	if c == nil || !connected || peerDown {
+		// A printer that waits for a new cloud login says so (the SDK's
+		// auth_failed code), not just "unavailable".
+		if !connected && slices.Contains(transports(p.snapshot()), modeCloud) {
+			if _, cerr := h.cloudCreds(); errors.Is(cerr, errCloudAuth) {
+				return pluginsdk.Errorf(pluginsdk.CodeAuthFailed, "%s", text(h.locale, "reason_cloud_auth"))
+			}
+		}
 		return pluginsdk.ErrUnavailable
+	}
+	if locked {
+		// Bambu's authorization control: unsigned commands are ignored. The
+		// plugin does not sign (and does not try to get around it).
+		return pluginsdk.Errorf("control_locked", "%s", text(h.locale, "reason_locked"))
 	}
 	if err := c.publish(payload); err != nil {
 		return pluginsdk.Errorf("send_failed", "the printer did not take the command: %v", err)

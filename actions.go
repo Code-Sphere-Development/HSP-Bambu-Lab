@@ -14,7 +14,9 @@ import (
 func errCode(code, msg string) error { return pluginsdk.Errorf(code, "%s", msg) }
 
 // Action implements the plugin actions of the UI pages (all admin-only, see
-// plugin.yaml): status, list, discover, add, remove.
+// plugin.yaml): status, list, discover, add, remove and the cloud actions
+// (cloud.go, cloud_actions.go). No result holds an access code, a password
+// or a token.
 func (h *handler) Action(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
 	var (
 		res any
@@ -31,6 +33,24 @@ func (h *handler) Action(ctx context.Context, action string, payload json.RawMes
 		res, err = h.actionAdd(ctx, payload)
 	case "remove":
 		res, err = h.actionRemove(payload)
+	case "cloud_status":
+		res = h.actionCloudStatus()
+	case "cloud_login":
+		res, err = h.actionCloudLogin(ctx, payload)
+	case "cloud_verify":
+		res, err = h.actionCloudVerify(ctx, payload)
+	case "cloud_resend":
+		res, err = h.actionCloudResend(ctx, payload)
+	case "cloud_token":
+		res, err = h.actionCloudToken(ctx, payload)
+	case "cloud_logout":
+		res, err = h.actionCloudLogout()
+	case "cloud_devices":
+		res, err = h.actionCloudDevices(ctx, payload)
+	case "add_cloud":
+		res, err = h.actionAddCloud(ctx, payload)
+	case "set_mode":
+		res, err = h.actionSetMode(ctx, payload)
 	default:
 		return nil, pluginsdk.Errorf("unknown_action", "unknown action %q", action)
 	}
@@ -57,7 +77,7 @@ func (h *handler) actionStatus() any {
 			n++
 		}
 	}
-	return map[string]any{"printers": len(list), "connected": n}
+	return map[string]any{"printers": len(list), "connected": n, "cloud": h.cloudSummary()}
 }
 
 type printerView struct {
@@ -67,7 +87,10 @@ type printerView struct {
 	Model       string `json:"model"`
 	Fingerprint string `json:"fingerprint"`
 	Online      bool   `json:"online"`
-	State       string `json:"state"` // raw print state ("running"), "" if unknown
+	State       string `json:"state"`     // raw print state ("running"), "" if unknown
+	Mode        string `json:"mode"`      // local, cloud or auto
+	Transport   string `json:"transport"` // how it is connected now: local, cloud, "" if not
+	HasLocal    bool   `json:"has_local"` // address, access code and certificate are stored
 }
 
 // actionList lists the printers by name. The access code is never part of it.
@@ -77,7 +100,7 @@ func (h *handler) actionList() any {
 		p.mu.Lock()
 		sp := p.spec
 		v := printerView{Serial: sp.Serial, Name: sp.Name, Host: sp.Host, Model: modelName(sp.Model, sp.Serial),
-			Fingerprint: sp.Fingerprint, Online: p.connected}
+			Fingerprint: sp.Fingerprint, Online: p.connected, Mode: sp.mode(), Transport: p.transport, HasLocal: sp.hasLocal()}
 		if p.connected {
 			if s, ok := p.st.str("gcode_state"); ok {
 				v.State = strings.ToLower(s)
@@ -86,7 +109,7 @@ func (h *handler) actionList() any {
 		p.mu.Unlock()
 		out = append(out, v)
 	}
-	return map[string]any{"printers": out}
+	return map[string]any{"printers": out, "cloud": h.cloudSummary()}
 }
 
 type foundView struct {
@@ -124,6 +147,9 @@ type addIn struct {
 	Host       string `json:"host"`
 	AccessCode string `json:"access_code"`
 	Model      string `json:"model"`
+	// Mode is "" or "local" (the printer is reached locally only) or "auto"
+	// (locally, the cloud as a fallback; needs the cloud login).
+	Mode string `json:"mode"`
 }
 
 func (h *handler) probeTimeout() time.Duration {
@@ -168,6 +194,21 @@ func (h *handler) actionAdd(ctx context.Context, payload json.RawMessage) (any, 
 	if n >= maxPrinters {
 		return nil, errCode("too_many", "too many printers")
 	}
+	mode := in.Mode
+	if mode == modeLocal {
+		mode = ""
+	}
+	if mode != "" && mode != modeAuto {
+		return nil, errCode("invalid_args", "mode must be local or auto here")
+	}
+	if mode == modeAuto {
+		bctx, cancel := context.WithTimeout(ctx, loginTimeout)
+		_, err := h.cloudBound(bctx, serial)
+		cancel()
+		if err != nil {
+			return nil, cloudErr(err)
+		}
+	}
 	model := in.Model
 	if host == "" {
 		f, ok := h.lookup(ctx, serial)
@@ -191,6 +232,7 @@ func (h *handler) actionAdd(ctx context.Context, payload json.RawMessage) (any, 
 		return nil, probeError(err)
 	}
 	sp.Fingerprint = fp
+	sp.Mode = mode
 	h.mu.Lock()
 	if h.printer == nil || h.ctx == nil {
 		h.mu.Unlock()

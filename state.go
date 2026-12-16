@@ -339,3 +339,25 @@ func trayColor(v any) string {
 	}
 	return "#" + strings.ToLower(c[:6])
 }
+
+const (
+	funSignatureRequired = 0x20000000 // print.fun: MQTT commands must be signed
+	flag3AuthControl     = 0x10       // print.flag3: authorization control is on
+)
+
+// signatureRequired says whether the printer demands signed commands (Bambu's
+// "authorization control"). Commands without a signature are ignored then;
+// reading works. print.fun is authoritative when the printer sends it, newer
+// firmware with an empty fun signals it through flag3 (ha-bambulab pybambu
+// models.py PrintFun, const.py Print_Fun_Values / Print_Flag3_Values). The
+// plugin does not sign.
+func (s *printState) signatureRequired() bool {
+	if fun, ok := s.print["fun"].(string); ok && strings.TrimSpace(fun) != "" {
+		n, err := strconv.ParseUint(strings.TrimSpace(fun), 16, 64)
+		return err == nil && n&funSignatureRequired != 0
+	}
+	if f, ok := toFloat(s.print["flag3"]); ok && f >= 0 && f < 1<<53 {
+		return uint64(f)&flag3AuthControl != 0
+	}
+	return false
+}

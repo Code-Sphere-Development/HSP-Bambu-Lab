@@ -32,6 +32,10 @@ var (
 	errPin       = errors.New("the printer's certificate does not match the pinned one")
 	errSubscribe = errors.New("the printer refused the subscription (wrong serial number?)")
 	errNoCert    = errors.New("the printer presented no certificate")
+
+	// Cloud connection.
+	errCloudLogin = errors.New("not logged in to the Bambu cloud")
+	errCloudAuth  = errors.New("the Bambu cloud rejected the login")
 )
 
 // callbacks of a connection; they run on the MQTT client's goroutines.
@@ -121,12 +125,31 @@ func (l pahoLinker) dial(ctx context.Context, s spec, cb callbacks) (conn, strin
 		defer mu.Unlock()
 		return seenFP, mismatch
 	}
+	mapErr := func(err error) error {
+		_, bad := seen()
+		switch {
+		case bad || errors.Is(err, errPin):
+			return errPin
+		case errors.Is(err, packets.ErrorRefusedBadUsernameOrPassword) || errors.Is(err, packets.ErrorRefusedNotAuthorised):
+			return errAuth
+		}
+		return err
+	}
+	opts := mqttOptions("ssl://"+net.JoinHostPort(s.Host, port), mqttUser, s.AccessCode, tlsCfg, cb)
+	c, err := connectMQTT(ctx, opts, s.Serial, cb, mapErr)
+	fp, _ := seen()
+	return c, fp, err
+}
+
+// mqttOptions are the client options shared by the local and the cloud
+// connection: MQTT 3.1.1, no automatic reconnect (the plugin reconnects with
+// its own back-off), keep-alive and time limits.
+func mqttOptions(broker, user, password string, tlsCfg *tls.Config, cb callbacks) *mqtt.ClientOptions {
 	var cid [6]byte
 	_, _ = rand.Read(cid[:])
-	topicReport := "device/" + s.Serial + "/report"
-	opts := mqtt.NewClientOptions().
-		AddBroker("ssl://" + net.JoinHostPort(s.Host, port)).
-		SetUsername(mqttUser).SetPassword(s.AccessCode).
+	return mqtt.NewClientOptions().
+		AddBroker(broker).
+		SetUsername(user).SetPassword(password).
 		SetClientID("homesphere-" + hex.EncodeToString(cid[:])).
 		SetProtocolVersion(4).
 		SetCleanSession(true).
@@ -141,17 +164,17 @@ func (l pahoLinker) dial(ctx context.Context, s spec, cb callbacks) (conn, strin
 				cb.lost(err)
 			}
 		})
+}
+
+// connectMQTT connects and subscribes to the report topic of the printer. A
+// refused subscription is errSubscribe. mapErr turns the client's error into
+// the one the plugin reports.
+func connectMQTT(ctx context.Context, opts *mqtt.ClientOptions, serial string, cb callbacks, mapErr func(error) error) (conn, error) {
+	topicReport := "device/" + serial + "/report"
 	c := mqtt.NewClient(opts)
-	fail := func(err error) (conn, string, error) {
+	fail := func(err error) (conn, error) {
 		c.Disconnect(0)
-		fp, bad := seen()
-		switch {
-		case bad || errors.Is(err, errPin):
-			err = errPin
-		case errors.Is(err, packets.ErrorRefusedBadUsernameOrPassword) || errors.Is(err, packets.ErrorRefusedNotAuthorised):
-			err = errAuth
-		}
-		return nil, fp, err
+		return nil, mapErr(err)
 	}
 	if err := wait(ctx, c.Connect(), dialTimeout+time.Second); err != nil {
 		return fail(err)
@@ -167,8 +190,7 @@ func (l pahoLinker) dial(ctx context.Context, s spec, cb callbacks) (conn, strin
 	if res := st.(*mqtt.SubscribeToken).Result(); res[topicReport] == 0x80 {
 		return fail(errSubscribe)
 	}
-	fp, _ := seen()
-	return &pahoConn{c: c, topic: "device/" + s.Serial + "/request"}, fp, nil
+	return &pahoConn{c: c, topic: "device/" + serial + "/request"}, nil
 }
 
 // wait waits for a token, the timeout or the context.
@@ -214,6 +236,10 @@ func errClass(err error) string {
 		return "pin"
 	case errors.Is(err, errSubscribe):
 		return "subscribe"
+	case errors.Is(err, errCloudLogin):
+		return "cloudlogin"
+	case errors.Is(err, errCloudAuth):
+		return "cloudauth"
 	}
 	return "net"
 }
@@ -222,7 +248,7 @@ func errClass(err error) string {
 // credentials can be in it (paho does not echo the password).
 func describe(err error) string {
 	switch errClass(err) {
-	case "auth", "pin", "subscribe":
+	case "auth", "pin", "subscribe", "cloudlogin", "cloudauth":
 		return err.Error()
 	}
 	return fmt.Sprintf("connection failed: %v", err)

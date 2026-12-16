@@ -19,6 +19,10 @@ type storedPrinter struct {
 	AccessCode  string `json:"access_code"`
 	Fingerprint string `json:"fingerprint"`
 	Model       string `json:"model,omitempty"`
+	// Mode is "cloud" or "auto"; absent means local (files written before
+	// the cloud existed stay valid). Host, access code and fingerprint stay
+	// when a printer is switched to the cloud, so switching back works.
+	Mode string `json:"mode,omitempty"`
 }
 
 type storedList struct {
@@ -50,10 +54,26 @@ func (s store) load() (specs []spec, skipped []string, err error) {
 	}
 	seen := map[string]bool{}
 	for i, r := range l.Printers {
-		sp, err := buildSpec(r.Serial, r.Name, r.Host, r.AccessCode, r.Fingerprint, r.Model)
-		if err == nil && r.Fingerprint == "" {
-			err = errors.New("no pinned certificate")
+		var sp spec
+		var err error
+		mode := r.Mode
+		switch {
+		case mode == modeLocal:
+			mode = ""
+		case mode != "" && !validMode(mode):
+			err = errors.New("unknown connection mode")
 		}
+		switch {
+		case err != nil:
+		case r.Host != "" || r.AccessCode != "" || r.Fingerprint != "" || mode != modeCloud:
+			sp, err = buildSpec(r.Serial, r.Name, r.Host, r.AccessCode, r.Fingerprint, r.Model)
+			if err == nil && r.Fingerprint == "" {
+				err = errors.New("no pinned certificate")
+			}
+		default:
+			sp, err = buildCloudSpec(r.Serial, r.Name, r.Model)
+		}
+		sp.Mode = mode
 		if err == nil && seen[sp.Serial] {
 			err = errors.New("serial number repeated")
 		}
@@ -78,8 +98,11 @@ func (s store) save(specs []spec) error {
 	}
 	l := storedList{Printers: make([]storedPrinter, 0, len(specs))}
 	for _, p := range specs {
+		if p.Mode == modeLocal {
+			p.Mode = ""
+		}
 		l.Printers = append(l.Printers, storedPrinter{Serial: p.Serial, Name: p.Name, Host: p.Host,
-			AccessCode: p.AccessCode, Fingerprint: p.Fingerprint, Model: p.Model})
+			AccessCode: p.AccessCode, Fingerprint: p.Fingerprint, Model: p.Model, Mode: p.Mode})
 	}
 	raw, err := json.MarshalIndent(l, "", "  ")
 	if err != nil {
