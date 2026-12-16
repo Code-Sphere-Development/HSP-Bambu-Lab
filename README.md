@@ -2,8 +2,9 @@
 
 Bambu-Lab-Plugin für HomeSphere. Es verbindet 3D-Drucker von Bambu Lab (X1, P1, A1, H2 …) im **LAN-Modus** und zeigt Druckstatus,
 Fortschritt, Temperaturen, Lüfter, AMS-Spulen und Fehler. Licht, Pausieren, Fortsetzen, Abbrechen und die Druckgeschwindigkeit lassen
-sich aus HomeSphere bedienen. Plugin-ID: `bambulab`. Die Verbindung geht direkt zum Drucker (MQTT über TLS, Port 8883); eine
-Bambu-Cloud ist nicht beteiligt.
+sich aus HomeSphere bedienen. Plugin-ID: `bambulab`. Die Verbindung geht entweder direkt zum Drucker (MQTT über TLS, Port 8883,
+**lokal**), über die **Bambu-Cloud** (Anmeldung mit dem Bambu-Konto, siehe Abschnitt „Cloud“) oder **automatisch** (lokal zuerst, die
+Cloud als Rückfall). Bestehende lokal eingerichtete Drucker laufen unverändert weiter.
 
 ## Was geprüft ist und was nicht
 
@@ -12,8 +13,9 @@ Anmeldung mit `bblp` und Zugangscode inklusive Fehlerfällen (falscher Code, fal
 das Zusammenführen von Teilmeldungen, die Abbildung auf Geräte-Funktionen, Befehle, Hinzufügen/Entfernen/Speichern, die Seite im
 abgeschotteten Rahmen.
 
-**Nicht gegen einen echten Drucker geprüft** (aus öffentlichen Beschreibungen des Protokolls umgesetzt, bitte beim ersten Einsatz
-beobachten):
+**Nicht gegen einen echten Drucker und nicht gegen die echte Bambu-Cloud geprüft** (aus öffentlichen Beschreibungen des Protokolls
+umgesetzt, bitte beim ersten Einsatz beobachten). Die Cloud-Teile sind nur gegen Attrappen getestet (HTTP-Attrappe und Loopback-Broker);
+siehe „Cloud“ für die Liste:
 
 - Namen und Werte der Meldungsfelder (`gcode_state`, `mc_percent`, `stg_cur`, `ams`, `hms` …) und der Befehle (`pushall`, `ledctrl`,
   `pause`/`resume`/`stop`, `print_speed`),
@@ -74,16 +76,90 @@ Verbinden wird der Zugangscode an das Gerät gesendet, das unter der Adresse ant
 unsicheren Netz sollte man den Drucker nicht dort hinzufügen. Ändert sich das Zertifikat später (z. B. nach einem Firmware-Update), meldet
 das Plugin „Zertifikat hat sich geändert“ und verbindet sich nicht mehr; dann den Drucker entfernen und neu hinzufügen.
 
-### Cloud
+## Cloud
 
-Eine Anmeldung über das Bambu-Konto (Cloud) ist **nicht** umgesetzt: es gibt keine offiziell dokumentierte Schnittstelle dafür, und die
-Anmeldung verlangt je nach Konto Bestätigungscodes. Das Plugin arbeitet nur lokal im LAN-Modus.
+Zusätzlich zum lokalen Weg kann das Plugin Drucker über das **Bambu-Konto** erreichen: Anmeldung am Konto, Geräteliste aus der Cloud, Zustände
+und Befehle über den Cloud-MQTT-Broker. Das braucht weder den Zugangscode noch dass der Drucker im selben Netz steht.
+
+### Einrichtung
+
+1. In HomeSphere: **Gerät hinzufügen → „Bambu-Lab-Drucker hinzufügen“ → Reiter „Über die Bambu-Cloud“**.
+2. Region wählen (Welt oder China), E-Mail-Adresse und Passwort des Bambu-Kontos eintragen, **Anmelden**. Je nach Konto fragt Bambu danach
+   nach einem **Bestätigungscode** (per E-Mail, in China auch SMS) oder einem **2FA-Code** der Authentifizierungs-App. Konten, die über Google,
+   Apple oder Facebook angelegt wurden, haben kein Passwort: Passwortfeld leer lassen, der Code kommt per E-Mail. Kommt kein Code an,
+   hilft **Neuen Code anfordern**.
+3. Alternativ **Zugangstoken einfügen**, falls die Anmeldung mit Passwort bei diesem Konto nicht geht (z. B. weil die Bambu-Seite
+   Anfragen von Programmen blockiert).
+4. Danach erscheinen die Drucker des Kontos; **Hinzufügen** legt einen Drucker an, der nur über die Cloud erreicht wird.
+5. Auf der Übersichtsseite (Verwaltung → Erweiterungen → Plugins → Bambu Lab) zeigt der Abschnitt „Bambu-Cloud“ den Anmeldestand und bietet
+   **Abmelden**; die Spalte „Verbindung“ wählt je Drucker **Lokal**, **Cloud** oder **Automatisch**. Ein lokal eingerichteter Drucker
+   lässt sich so auf Cloud oder Automatisch umstellen (Adresse, Zugangscode und Zertifikat bleiben gespeichert, man kann zurück). Ein
+   reiner Cloud-Drucker hat keine lokalen Daten; für Lokal oder Automatisch ihn zuerst entfernen und im Reiter „Im Netzwerk“ neu
+   hinzufügen (dort gibt es die Option „Automatisch“; Geräte-ID und damit Verlauf bleiben gleich, da sie nur an der Seriennummer hängt).
+
+### Verbindungsarten
+
+- **Lokal**: wie bisher.
+- **Cloud**: Verbindung zum Broker der Region (`us.mqtt.bambulab.com` bzw. `cn.mqtt.bambulab.com`, Port 8883) mit Benutzer-ID und Token, TLS mit
+  normaler Zertifikatsprüfung gegen die System-Zertifikate (kein Pinning, keine abgeschaltete Prüfung). Pro Drucker wird
+  `device/<Seriennummer>/report` abonniert, `get_version` und `pushall` gesendet; Zustände und Fähigkeiten sind dieselben wie lokal.
+  Die Cloud meldet zusätzlich, wenn der Drucker selbst offline geht; die Funktionen sind dann „Drucker ist offline (laut Bambu-Cloud)“.
+  Den vollen Status fordert das Plugin über die Cloud höchstens alle 2 Minuten an.
+- **Automatisch**: lokal zuerst; ist der Drucker lokal nicht erreichbar, wird die Cloud genutzt, und alle 5 Minuten prüft das Plugin, ob der
+  lokale Weg wieder geht, und wechselt dann zurück.
+
+### Was geht und was nicht
+
+- **Lesen** funktioniert über die Cloud immer (bei Druckern, die mit der Cloud verbunden sind).
+- **LAN-Only-Drucker** (reiner LAN-Modus) sind über die Cloud **nicht erreichbar**; sie tauchen in der Kontoliste auf, bleiben aber offline.
+- **Befehle** (Licht, Pause, Fortsetzen, Stopp, Geschwindigkeit) werden wie lokal gesendet. Neuere Firmware verlangt mit der
+  „Autorisierungskontrolle“ **signierte** Befehle (erkennbar an `print.fun` Bit `0x20000000` bzw. `print.flag3` Bit `0x10`). Das Plugin
+  **signiert nicht** und versucht es nicht zu umgehen: Meldet der Drucker die Sperre, erscheinen die Bedienelemente über die Cloud als
+  „nicht verfügbar“ mit der Erklärung, und Befehle werden mit dem Fehlercode `control_locked` abgelehnt. Abhilfe laut Bambu: Drucker im
+  LAN-Modus mit Entwicklermodus betreiben (dann lokal steuern).
+- **Inoffizielle Schnittstelle**: Bambu dokumentiert Anmeldung und Cloud-Schnittstelle nicht; sie kann sich jederzeit ändern oder Anfragen
+  von Programmen blockieren (Cloudflare). Dann meldet die Seite „Die Bambu-Cloud hat die Anfrage blockiert“; der Weg „Token einfügen“
+  und der lokale Weg bleiben.
+- **Anmeldung abgelaufen**: Lehnt die Cloud das Token ab oder ist es laut Token abgelaufen, sind die Cloud-Drucker „nicht verfügbar“ mit
+  dem Grund „Anmeldung abgelaufen“, Befehle liefern `auth_failed`, die Übersichtsseite zeigt einen Hinweis, und das Plugin versucht es
+  **nicht** erneut, bis neu angemeldet wurde (danach verbinden sich die Drucker von selbst). Ein Erneuerungsweg (Refresh-Token) ist in der
+  Referenz nicht zu finden; es gibt deshalb nur die neue Anmeldung.
+- Die Geräteliste wird höchstens alle 30 Sekunden (und gewöhnlich nur alle 5 Minuten) bei der Cloud angefragt; Zustände kommen nur per MQTT.
+- Je Region ein Konto; Anmeldeversuche sind auf 6 je 10 Minuten begrenzt.
+
+### Nicht gegen die echte Cloud geprüft
+
+Alles an der Cloud ist bisher nur gegen Attrappen getestet. Insbesondere offen: ob die Anmeldeendpunkte und Felder heute noch so
+antworten wie in der Referenz; ob Bambu den Bestätigungscode nach dem Passwort selbst verschickt (die Referenz fordert ihn dort nicht
+an; dafür gibt es „Neuen Code anfordern“); der SMS-Weg und die Region China; der 2FA-Weg über die Webseite (CSRF-Cookie; bei Fehlern
+fällt das Plugin wie die Referenz auf einen Code per E-Mail zurück); ob Cloudflare Anfragen dieses Programms zulässt (die Referenz nutzt
+Browser-Nachahmung); die Lebensdauer des Tokens und mit welchem Code der Broker ein abgelaufenes Token ablehnt (angenommen: „falscher
+Benutzername oder Passwort“/„nicht autorisiert“); das Verhalten bei der Autorisierungssperre über die Cloud; die `client.connected`/
+`client.disconnected`-Ereignisse des Brokers.
+
+### Datenschutz: was gespeichert wird
+
+- **Gespeichert** wird in `cloud.json` im Datenverzeichnis des Plugins (atomar geschrieben, Rechte `0600`): das **Zugangstoken**, die
+  **Benutzer-ID** (`u_<Zahl>`, für den MQTT-Benutzernamen), die **Region**, die E-Mail-Adresse zur Anzeige und der Ablauf laut Token.
+- **Nie gespeichert**: das Passwort (es steht nur in der einen Anmeldeanfrage an Bambu und wird danach verworfen), Codes, die Zugangscodes der
+  Drucker aus der Cloud-Liste (die Antwort enthält sie, das Plugin liest sie nicht).
+- Token und Passwort stehen **nie** in Logs, Fehlertexten, Zuständen, Funktionen, Aktionsergebnissen oder Diagnosen. Die Seite bekommt nur
+  „angemeldet ja/nein, Konto, Region, Ablauf“.
+- **Abmelden** löscht `cloud.json` und trennt alle Cloud-Verbindungen. Das Token bleibt bei Bambu gültig, bis es abläuft; wer es sofort
+  entwerten will, ändert das Passwort im Bambu-Konto.
+- Die Cloud-Hosts sind im Code fest (`api.bambulab.com`/`bambulab.com` bzw. `.cn`); es gibt keine frei einstellbare Adresse. Weiterleitungen
+  werden nicht befolgt, Antworten sind auf 1 MiB und 15 Sekunden begrenzt, alle Angaben der Cloud (Seriennummern, Namen) werden geprüft.
+
+Die Abläufe (Anmeldung, Bestätigungscode, 2FA, Geräteliste, Broker) sind nach dem öffentlichen Quelltext von
+[greghesp/ha-bambulab](https://github.com/greghesp/ha-bambulab) (MIT, `pybambu/bambu_cloud.py`, `bambu_client.py`, `const.py`) in Go neu
+gebaut; Code wurde nicht übernommen.
 
 ## Sicherheit
 
 - Der **Zugangscode** wird in `printers.json` im Datenverzeichnis des Plugins gespeichert (atomar geschrieben, Rechte `0600`), weil er für
   jede Verbindung gebraucht wird. Er steht nie im Log, in Fehlermeldungen, Funktionen, Attributen oder Aktionsergebnissen. Ein Konto-Passwort
   wird nie abgefragt.
+- Das Cloud-Token wird wie der Zugangscode behandelt (siehe „Cloud → Datenschutz“); das Konto-Passwort wird nie gespeichert.
 - Alle Aktionen und Seiten sind nur für Administratoren. Wer eine Taste bedienen darf, kann den laufenden Druck pausieren oder abbrechen:
   die Tasten entsprechend in den Rechten absichern.
 - Die Netzwerksuche lauscht nur auf Schnittstellen mit privaten IPv4-Adressen (keine Docker-/VM-/VPN-Schnittstellen) und nimmt nur
@@ -96,6 +172,7 @@ Anmeldung verlangt je nach Konto Bestätigungscodes. Das Plugin arbeitet nur lok
 - Nach dem Verbinden fordert das Plugin den vollen Status an (`pushall`) und danach alle `refresh_minutes` Minuten wieder. Dazwischen schickt
   der Drucker Änderungen selbst; die Serien P1 und A1 senden nur Teilmeldungen, die das Plugin zusammenführt.
 - Nach einem Befehl wird der Status sofort und nach 2 Sekunden noch einmal angefordert.
+- Bei Cloud-Verbindungen kommt zum ersten `pushall` noch `get_version`; der volle Status wird höchstens alle 2 Minuten angefordert.
 - Bricht die Verbindung ab, versucht das Plugin es mit wachsendem Abstand (2 s bis 2 min) erneut; die Funktionen sind dann „nicht
   erreichbar“. Nach mehreren vergeblichen Versuchen sucht es den Drucker per Seriennummer im Netz und übernimmt eine neue IP-Adresse.
 - Beim Beenden wird die Verbindung sauber geschlossen.
@@ -104,11 +181,11 @@ Anmeldung verlangt je nach Konto Bestätigungscodes. Das Plugin arbeitet nur lok
 
 Die Suche nutzt Multicast und funktioniert nur mit **Host-Netzwerk** (`network_mode: host`; unter Docker Swarm nicht verfügbar) und im
 selben Netz wie der Drucker. Sonst Seriennummer und IP-Adresse von Hand eintragen: das Verbinden selbst braucht nur Routing zum Drucker,
-Port 8883.
+Port 8883. Die Cloud braucht nur ausgehendes HTTPS (443) und MQTT über TLS (8883) zu den Bambu-Hosts.
 
 ## Grenzen
 
-- Nur LAN-Modus, keine Cloud. Keine Kamera, kein Druckstart, keine Temperatur- oder Lüftersteuerung, kein Dateizugriff.
+- Cloud: inoffizielle Schnittstelle, nicht gegen die echte Cloud geprüft, kein LAN-Only, keine Signierung der Befehle. Keine Kamera, kein Druckstart, keine Temperatur- oder Lüftersteuerung, kein Dateizugriff.
 - Fehler erscheinen als Code (HMS), nicht als erklärender Text; es gibt keine eingebaute Codeliste.
 - Der Drucker erlaubt nur wenige gleichzeitige Verbindungen; neben dem Plugin sollten nicht mehrere weitere Programme verbunden sein.
 - Höchstens 32 Drucker.
@@ -131,8 +208,10 @@ use .
 replace github.com/Code-Sphere-Development/HomeSphere/sdk/go => /pfad/zu/HomeSphere/sdk/go
 ```
 
-Die Tests brauchen nur Loopback: ein kleiner MQTT-Broker über TLS im Test steht für den Drucker, die Netzwerksuche wird mit gefälschten
-Datagrammen geprüft. Abhängigkeit: `github.com/eclipse/paho.mqtt.golang` (EPL-2.0 oder BSD-3-Clause, gepflegt, auch vom Kern genutzt).
+Die Tests brauchen nur Loopback und kontaktieren nie echte Bambu-Server: ein kleiner MQTT-Broker über TLS im Test steht für den Drucker und
+für den Cloud-Broker, eine `httptest`-Attrappe für die Cloud-HTTP-Schnittstelle (Anmeldung direkt, mit Code, mit 2FA, falsches Passwort,
+abgelaufenes Token, Geräteliste), die Netzwerksuche wird mit gefälschten Datagrammen geprüft. Broker-Adresse und vertrauenswürdige
+Zertifikate der Cloud-Verbindung lassen sich nur im Test überschreiben, nicht über die Konfiguration. Abhängigkeit: `github.com/eclipse/paho.mqtt.golang` (EPL-2.0 oder BSD-3-Clause, gepflegt, auch vom Kern genutzt).
 
 ## Release
 
