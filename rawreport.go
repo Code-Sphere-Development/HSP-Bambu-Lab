@@ -63,18 +63,22 @@ func (r *redactor) privateText(key, v string) bool {
 	if plainValues[v] {
 		return false
 	}
-	k := plainKey(key)
-	if strings.HasSuffix(k, "_percent") {
-		return false // gcode_file_prepare_percent is a number as text
+	if harmlessKeys[strings.ToLower(key)] {
+		return false
 	}
+	k := plainKey(key)
 	return hasAny(k, redactKeys) || hasAny(k, redactIDKeys)
 }
+
+// harmlessKeys look private by their name but are not: exactly these keys
+// stay readable (texts with "://" and the printer's own secrets are still
+// replaced before this list is asked).
+var harmlessKeys = map[string]bool{"gcode_file_prepare_percent": true, "ipcam_dev": true, "ipcam_record": true}
 
 // plainKey lower-cases a key and keeps "gcode" (as in gcode_state) from
 // matching "code".
 func plainKey(key string) string {
-	// "ipcam" (as in ipcam_dev, ipcam_record) is the camera, not an address.
-	return strings.NewReplacer("gcode", "gc", "ipcam", "cam").Replace(strings.ToLower(key))
+	return strings.ReplaceAll(strings.ToLower(key), "gcode", "gc")
 }
 
 // privateNumber: numeric addresses ("ip": 1594493450) and job IDs.
