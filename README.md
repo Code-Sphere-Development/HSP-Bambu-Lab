@@ -43,9 +43,21 @@ siehe „Cloud“ für die Liste:
 | Kammerlicht | Schalter | |
 | Pausieren, Fortsetzen, **Stopp** | Tasten | Stopp bricht den Druck unwiderruflich ab; der Name enthält den Hinweis, vorher zu bestätigen |
 | Druckgeschwindigkeit | Auswahl | Leise, Standard, Sport, Ludicrous |
+| Kamera | Kamera (Live-Video) | siehe Abschnitt Kamera |
+| Live-Ansicht: Kamera | Auswahl | nur, wenn der Drucker mehr als eine Kamera für die Live-Ansicht meldet (Hauptkamera, BirdsEye-Kamera) |
 
 Namen folgen der Systemsprache (de/en). Die Geräte-ID hängt nur an der Seriennummer: Umbenennen oder eine neue IP ändern nichts an Verlauf
 und Raumzuordnung.
+
+## Kamera
+
+Das Plugin stellt die Kamera des Druckers als Live-Video bereit (kein Standbild).
+
+- Voraussetzung: am Drucker ist „LAN Only Liveview“ eingeschaltet (Einstellungen › Netzwerk). Sonst meldet der Drucker `rtsp_url: disable`; die Kamera erscheint dann als nicht verfügbar mit diesem Hinweis.
+- Nur für lokal verbundene Drucker (Adresse, Zugangscode und gespeichertes Zertifikat); bei Cloud-Verbindung ist die Kamera nicht verfügbar.
+- Unterstützt sind die Modelle, die eine RTSPS-Adresse melden (X1, H2, P2S, P2-Reihe). P1 und A1 nutzen ein anderes Protokoll und sind noch nicht unterstützt.
+- Das Plugin öffnet dafür einen Tunnel nur auf `127.0.0.1` (höchstens 4 gleichzeitige Verbindungen), der zum Drucker per TLS mit dem gespeicherten Zertifikats-Fingerabdruck verbindet. Der Zugangscode steckt nur in der internen Stream-Adresse für den Kern und wird nicht geloggt.
+- Eine zweite Kamera (z. B. BirdsEye) erscheint nur dann als Auswahl „Live-Ansicht: Kamera“, wenn der Drucker sie für die Live-Ansicht meldet (`support_liveview_cams`).
 
 ## Installation
 
@@ -185,7 +197,7 @@ Port 8883. Die Cloud braucht nur ausgehendes HTTPS (443) und MQTT über TLS (888
 
 ## Grenzen
 
-- Cloud: inoffizielle Schnittstelle, nicht gegen die echte Cloud geprüft, kein LAN-Only, keine Signierung der Befehle. Keine Kamera, kein Druckstart, keine Temperatur- oder Lüftersteuerung, kein Dateizugriff.
+- Cloud: inoffizielle Schnittstelle, nicht gegen die echte Cloud geprüft, kein LAN-Only, keine Signierung der Befehle. Keine Kamera über die Cloud, kein Druckstart, keine Temperatur- oder Lüftersteuerung, kein Dateizugriff.
 - Fehler erscheinen als Code (HMS), nicht als erklärender Text; es gibt keine eingebaute Codeliste.
 - Der Drucker erlaubt nur wenige gleichzeitige Verbindungen; neben dem Plugin sollten nicht mehrere weitere Programme verbunden sein.
 - Höchstens 32 Drucker.

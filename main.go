@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -143,6 +144,10 @@ func (h *handler) saveStore() error {
 	return store{h.dataDir}.save(specs)
 }
 
-func (h *handler) Snapshot(context.Context, string) ([]byte, string, error) {
+// Snapshot: the camera has live video only (Stream); there is no still image.
+func (h *handler) Snapshot(_ context.Context, extCapID string) ([]byte, string, error) {
+	if _, key, ok := strings.Cut(extCapID, "/"); ok && key == keyCamera {
+		return nil, "", pluginsdk.Errorf("snapshot_unavailable", "the printer camera offers live video only")
+	}
 	return nil, "", pluginsdk.Errorf("unsupported", "the Bambu Lab plugin has no snapshots")
 }

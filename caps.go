@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 // sent it yet.
 type value struct {
 	avail    pluginsdk.Availability
+	reason   string // shown for an unavailable capability, "" otherwise
 	reported map[string]any
 }
 
@@ -45,6 +47,20 @@ func numberState(key string, f func(float64) float64) func(*printState) value {
 		}
 		return known("value", f(v))
 	}
+}
+
+const (
+	keyCamera   = "camera"
+	keyLiveview = "liveview_camera"
+)
+
+// liveviewLabel names a live-view camera id: 4 is the main camera, 5 the
+// BirdsEye camera, any other id is shown by its number.
+func liveviewLabel(locale string, n int) string {
+	if l := text(locale, "liveview_"+strconv.Itoa(n)); l != "" && (n == 4 || n == 5) {
+		return l
+	}
+	return textf(locale, "liveview_n", n)
 }
 
 func ident(v float64) float64 { return v }
@@ -180,6 +196,41 @@ func defs(sp spec, locale string, s *printState) []capDef {
 			}
 			return known("option", fmt.Sprint(int(v)))
 		})
+
+	// Camera: only for printers with a local login (the video is fetched from
+	// the printer itself) that report an ipcam.rtsp_url, even "disable".
+	if _, ok := s.rtspURL(); ok && sp.hasLocal() {
+		add(pluginsdk.Capability{ExternalID: id(keyCamera), Key: keyCamera, Name: t("camera"), Type: pluginsdk.TypeCamera},
+			func(s *printState) value {
+				url, ok := s.rtspURL()
+				switch {
+				case !ok:
+					return unknownValue
+				case url == "disable":
+					return value{avail: pluginsdk.Unavailable, reason: text(locale, "reason_camera_off")}
+				case !strings.HasPrefix(url, "rtsps://"):
+					return value{avail: pluginsdk.Unavailable, reason: text(locale, "reason_camera_url")}
+				}
+				return value{avail: pluginsdk.Available}
+			})
+	}
+	if cams := s.liveviewCams(); len(cams) > 1 {
+		opts := make([]string, len(cams))
+		lbl := map[string]string{}
+		for i, n := range cams {
+			opts[i] = strconv.Itoa(n)
+			lbl[opts[i]] = liveviewLabel(locale, n)
+		}
+		add(pluginsdk.Capability{ExternalID: id(keyLiveview), Key: keyLiveview, Name: t(keyLiveview), Type: pluginsdk.TypeSelect, ConfirmsState: true,
+			Attributes: map[string]any{"options": opts, "value_labels": lbl}},
+			func(s *printState) value {
+				cur, ok := s.currentLiveview()
+				if !ok || !slices.Contains(s.liveviewCams(), cur) {
+					return unknownValue
+				}
+				return known("option", strconv.Itoa(cur))
+			})
+	}
 
 	if s.trayNowSeen {
 		activeCap := sensorCap(id("active_tray"), "active_tray", t("active_tray"), "", "", false)

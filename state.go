@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,7 +60,9 @@ func (s *printState) apply(payload []byte) bool {
 			if m, ok := v.(map[string]any); ok {
 				s.mergeAMS(m)
 			}
-		case "vt_tray":
+		case "vt_tray", "ipcam":
+			// Nested objects are merged field by field: a partial update must
+			// not drop the fields it does not mention.
 			cur, _ := s.print[k].(map[string]any)
 			if nv, ok := v.(map[string]any); ok {
 				if cur == nil {
@@ -360,4 +363,49 @@ func (s *printState) signatureRequired() bool {
 		return uint64(f)&flag3AuthControl != 0
 	}
 	return false
+}
+
+// ipcamField reads a field of the merged print.ipcam object.
+func (s *printState) ipcamField(key string) (any, bool) {
+	m, _ := s.print["ipcam"].(map[string]any)
+	v, ok := m[key]
+	return v, ok
+}
+
+// rtspURL returns print.ipcam.rtsp_url; ok is false if the printer did not
+// report the field at all ("disable" is reported as is).
+func (s *printState) rtspURL() (string, bool) {
+	v, ok := s.ipcamField("rtsp_url")
+	str, isStr := v.(string)
+	return strings.TrimSpace(str), ok && isStr
+}
+
+// liveviewCams lists the camera ids the printer offers for the live view
+// (print.ipcam.support_liveview_cams), ascending and without repeats. Only
+// integers 0-255 are taken.
+func (s *printState) liveviewCams() []int {
+	v, _ := s.ipcamField("support_liveview_cams")
+	list, _ := v.([]any)
+	var out []int
+	for _, e := range list {
+		f, ok := toFloat(e)
+		if !ok || f < 0 || f > 255 || f != math.Trunc(f) {
+			continue
+		}
+		if n := int(f); !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// currentLiveview is print.ipcam.current_liveview.
+func (s *printState) currentLiveview() (int, bool) {
+	v, _ := s.ipcamField("current_liveview")
+	f, ok := toFloat(v)
+	if !ok || f < 0 || f > 255 || f != math.Trunc(f) {
+		return 0, false
+	}
+	return int(f), true
 }

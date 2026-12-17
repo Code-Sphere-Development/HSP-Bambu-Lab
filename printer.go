@@ -48,6 +48,8 @@ type printer struct {
 	transport string            // modeLocal or modeCloud while connected
 	peerDown  bool              // cloud only: the cloud says the printer itself is offline
 
+	tun *tunnel // camera tunnel, opened by the first Stream (camera.go)
+
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -75,6 +77,7 @@ func (p *printer) restart() {
 	cancel, done := p.cancel, p.done
 	p.mu.Unlock()
 	cancel()
+	p.closeTunnel()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -99,6 +102,7 @@ func (p *printer) stop() {
 	cancel, done := p.cancel, p.done
 	p.mu.Unlock()
 	cancel()
+	p.closeTunnel()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -164,13 +168,15 @@ func (p *printer) flush() {
 			avail, reason = pluginsdk.Unavailable, p.reason
 		case peerDown:
 			avail, reason = pluginsdk.Unavailable, text(p.h.locale, "reason_peer_offline")
+		case c.cap.Key == keyCamera && p.transport != modeLocal:
+			avail, reason = pluginsdk.Unavailable, text(p.h.locale, "reason_camera_cloud")
 		case locked && isControl(c.cap.Type):
 			avail, reason = pluginsdk.Unavailable, text(p.h.locale, "reason_locked")
 		case c.state == nil:
 			avail = pluginsdk.Available
 		default:
 			v := c.state(p.st)
-			avail, rep = v.avail, v.reported
+			avail, reason, rep = v.avail, v.reason, v.reported
 		}
 		b, _ := json.Marshal(rep)
 		key := string(avail) + "|" + reason + "|" + string(b)
@@ -533,8 +539,17 @@ func (h *handler) Command(_ context.Context, extCapID, name string, args map[str
 	viaCloud := p.transport == modeCloud
 	locked := viaCloud && p.st.signatureRequired()
 	peerDown := viaCloud && p.peerDown
+	cams := p.st.liveviewCams()
 	p.mu.Unlock()
-	payload, err := buildCommand(key, name, args, lightOn)
+	var (
+		payload []byte
+		err     error
+	)
+	if key == keyLiveview {
+		payload, err = buildLiveviewCommand(name, args, cams)
+	} else {
+		payload, err = buildCommand(key, name, args, lightOn)
+	}
 	if err != nil {
 		return err
 	}
