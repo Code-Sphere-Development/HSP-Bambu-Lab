@@ -458,3 +458,38 @@ func TestIpcamPartialUpdateKeepsOldFields(t *testing.T) {
 		t.Error("a non-object ipcam dropped the state")
 	}
 }
+
+// A client that connects and then stays silent is cut off after the idle
+// time, so it cannot hold a slot forever.
+func TestTunnelClosesIdleConnection(t *testing.T) {
+	old := tunnelIdle
+	tunnelIdle = 150 * time.Millisecond
+	defer func() { tunnelIdle = old }()
+	sport, fp := tlsEcho(t)
+	tn, err := startTunnel(context.Background(), target(fmt.Sprintf("127.0.0.1:%d", sport), fp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tn.close()
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", tn.port), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// Activity keeps it open past the idle time.
+	for i := 0; i < 3; i++ {
+		time.Sleep(80 * time.Millisecond)
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := c.Write([]byte("x")); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+		if _, err := io.ReadFull(c, make([]byte, 1)); err != nil {
+			t.Fatalf("read %d: %v", i, err)
+		}
+	}
+	// Silence ends it.
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("idle connection: got %v, want EOF", err)
+	}
+}

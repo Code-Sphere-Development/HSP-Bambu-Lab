@@ -20,7 +20,26 @@ type tunnel struct {
 	cancel context.CancelFunc
 	ctx    context.Context
 	slots  chan struct{} // one entry per open connection
+	idle   time.Duration // a connection silent for this long is closed
 	wg     sync.WaitGroup
+}
+
+// tunnelIdle: live video sends data all the time, so a connection that is
+// silent this long is dead or was never used.
+var tunnelIdle = 90 * time.Second
+
+// activeConn calls touch after every read that returned data.
+type activeConn struct {
+	net.Conn
+	touch func()
+}
+
+func (a activeConn) Read(b []byte) (int, error) {
+	n, err := a.Conn.Read(b)
+	if n > 0 {
+		a.touch()
+	}
+	return n, err
 }
 
 // targetFunc returns the printer's address (host:port) and the fingerprint
@@ -35,7 +54,7 @@ func startTunnel(parent context.Context, target targetFunc) (*tunnel, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	t := &tunnel{ln: ln, port: ln.Addr().(*net.TCPAddr).Port, cancel: cancel, ctx: ctx, slots: make(chan struct{}, maxTunnelClients)}
+	t := &tunnel{ln: ln, port: ln.Addr().(*net.TCPAddr).Port, cancel: cancel, ctx: ctx, slots: make(chan struct{}, maxTunnelClients), idle: tunnelIdle}
 	t.wg.Add(2)
 	go func() {
 		defer t.wg.Done()
@@ -103,14 +122,22 @@ func (t *tunnel) serve(c net.Conn, target targetFunc) {
 	// Closing both ends when the tunnel ends unblocks the copies below.
 	stop := context.AfterFunc(t.ctx, func() { _ = c.Close(); _ = up.Close() })
 	defer stop()
+	// A connection without data in either direction for t.idle is ended, so
+	// a stalled client cannot hold one of the few slots forever.
+	touch := func() {
+		d := time.Now().Add(t.idle)
+		_ = c.SetDeadline(d)
+		_ = up.SetDeadline(d)
+	}
+	touch()
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(up, c)
+		_, _ = io.Copy(up, activeConn{c, touch})
 		_ = up.Close() // client gone: end the other direction too
 	}()
-	_, _ = io.Copy(c, up)
+	_, _ = io.Copy(c, activeConn{up, touch})
 	_ = c.Close()
 	wg.Wait()
 }
