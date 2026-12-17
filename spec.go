@@ -19,7 +19,11 @@ type spec struct {
 	Host        string
 	AccessCode  string
 	Fingerprint string // pinned SHA-256 of the printer's certificate (AA:BB:...)
-	Model       string // model code from the network search ("C12"), "" if unknown
+	// verifyCA (never stored): while no fingerprint is pinned, the printer's
+	// certificate must be signed by Bambu Lab (bambuca.go). Set for the
+	// automatic local setup, where nobody typed the access code for this address.
+	verifyCA bool
+	Model    string // model code from the network search ("C12"), "" if unknown
 	// Mode is how the printer is reached: modeLocal (also ""), modeCloud or
 	// modeAuto (local first, the cloud as fallback). A cloud-only printer has
 	// no Host, AccessCode and Fingerprint.

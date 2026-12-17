@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"strings"
 	"testing"
@@ -137,5 +139,77 @@ func TestFingerprintFormat(t *testing.T) {
 	fp := fingerprint([]byte("x"))
 	if !fpRe.MatchString(fp) {
 		t.Errorf("%q", fp)
+	}
+}
+
+// Automatic local setup: without a pin the certificate must be signed by a
+// trusted CA, and the access code is not sent to a printer that fails this.
+func TestLinkVerifiesCAWithoutPin(t *testing.T) {
+	b := newBroker(t, "bblp", testCode, testSerial)
+	sp := brokerSpec(b, "", testCode)
+	sp.verifyCA = true
+
+	// Against Bambu Lab's CAs the self-signed test broker is not trusted.
+	_, _, err := pahoLinker{port: b.port()}.dial(context.Background(), sp, callbacks{})
+	if !errors.Is(err, errUntrusted) {
+		t.Fatalf("err = %v, want untrusted", err)
+	}
+	if errClass(err) != "untrusted" {
+		t.Errorf("class %q", errClass(err))
+	}
+	if u, _ := b.credentials(); u != "" {
+		t.Error("the access code must not be sent to a printer whose certificate is not trusted")
+	}
+
+	// With the broker's certificate as the trusted root it connects and
+	// reports the fingerprint to pin.
+	roots := x509.NewCertPool()
+	cert, err := x509.ParseCertificate(b.certDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots.AddCert(cert)
+	c, fp, err := pahoLinker{port: b.port(), roots: roots}.dial(context.Background(), sp, callbacks{})
+	if err != nil {
+		t.Fatalf("trusted connect: %v", err)
+	}
+	c.close()
+	if fp != b.fingerprint() {
+		t.Errorf("fingerprint %q", fp)
+	}
+
+	// A pinned printer is checked by its pin as before, verifyCA or not.
+	sp.Fingerprint = b.fingerprint()
+	c2, _, err := pahoLinker{port: b.port()}.dial(context.Background(), sp, callbacks{})
+	if err != nil {
+		t.Fatalf("pinned connect: %v", err)
+	}
+	c2.close()
+}
+
+// The embedded bundle holds Bambu Lab's roots and device CAs.
+func TestBambuRootsAreEmbedded(t *testing.T) {
+	files, err := bambuCertFiles.ReadDir("certs")
+	if err != nil || len(files) < 5 {
+		t.Fatalf("cert files: %v %v", len(files), err)
+	}
+	n := 0
+	for _, f := range files {
+		b, _ := bambuCertFiles.ReadFile("certs/" + f.Name())
+		for {
+			var blk *pem.Block
+			blk, b = pem.Decode(b)
+			if blk == nil {
+				break
+			}
+			c, err := x509.ParseCertificate(blk.Bytes)
+			if err != nil || !c.IsCA || !strings.Contains(c.Subject.CommonName, "BBL") {
+				t.Errorf("%s: %v %v", f.Name(), c, err)
+			}
+			n++
+		}
+	}
+	if n < 9 {
+		t.Errorf("%d certificates", n)
 	}
 }

@@ -99,7 +99,8 @@ func pinConfig(pin string, seen func(fp string)) *tls.Config {
 
 // pahoLinker connects with paho.mqtt.golang (EPL-2.0 or BSD-3-Clause).
 type pahoLinker struct {
-	port string // "" selects 8883
+	port  string         // "" selects 8883
+	roots *x509.CertPool // nil selects Bambu Lab's CAs (tests set their own)
 }
 
 func (l pahoLinker) dial(ctx context.Context, s spec, cb callbacks) (conn, string, error) {
@@ -108,18 +109,38 @@ func (l pahoLinker) dial(ctx context.Context, s spec, cb callbacks) (conn, strin
 		port = mqttPort
 	}
 	var (
-		mu       sync.Mutex
-		seenFP   string
-		mismatch bool
+		mu        sync.Mutex
+		seenFP    string
+		mismatch  bool
+		untrusted bool
 	)
-	tlsCfg := pinConfig(s.Fingerprint, func(fp string) {
+	note := func(fp string) {
 		mu.Lock()
 		seenFP = fp
 		if s.Fingerprint != "" && fp != s.Fingerprint {
 			mismatch = true
 		}
 		mu.Unlock()
-	})
+	}
+	tlsCfg := pinConfig(s.Fingerprint, note)
+	if s.verifyCA && s.Fingerprint == "" {
+		roots := l.roots
+		if roots == nil {
+			roots = bambuRoots()
+		}
+		tlsCfg = caConfig(roots, note)
+		// The MQTT client does not hand the verification error through.
+		verify := tlsCfg.VerifyPeerCertificate
+		tlsCfg.VerifyPeerCertificate = func(raw [][]byte, chains [][]*x509.Certificate) error {
+			err := verify(raw, chains)
+			if errors.Is(err, errUntrusted) {
+				mu.Lock()
+				untrusted = true
+				mu.Unlock()
+			}
+			return err
+		}
+	}
 	seen := func() (string, bool) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -130,6 +151,8 @@ func (l pahoLinker) dial(ctx context.Context, s spec, cb callbacks) (conn, strin
 		switch {
 		case bad || errors.Is(err, errPin):
 			return errPin
+		case func() bool { mu.Lock(); defer mu.Unlock(); return untrusted }() || errors.Is(err, errUntrusted):
+			return errUntrusted
 		case errors.Is(err, packets.ErrorRefusedBadUsernameOrPassword) || errors.Is(err, packets.ErrorRefusedNotAuthorised):
 			return errAuth
 		}
@@ -234,6 +257,8 @@ func errClass(err error) string {
 		return "auth"
 	case errors.Is(err, errPin):
 		return "pin"
+	case errors.Is(err, errUntrusted):
+		return "untrusted"
 	case errors.Is(err, errSubscribe):
 		return "subscribe"
 	case errors.Is(err, errCloudLogin):
@@ -248,7 +273,7 @@ func errClass(err error) string {
 // credentials can be in it (paho does not echo the password).
 func describe(err error) string {
 	switch errClass(err) {
-	case "auth", "pin", "subscribe", "cloudlogin", "cloudauth":
+	case "auth", "pin", "untrusted", "subscribe", "cloudlogin", "cloudauth":
 		return err.Error()
 	}
 	return fmt.Sprintf("connection failed: %v", err)

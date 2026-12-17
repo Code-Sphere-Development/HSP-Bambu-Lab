@@ -281,8 +281,11 @@ func (h *handler) addLocalAccess(p *printer, probed spec, warning string) (any, 
 	sp := p.spec
 	p.mu.Unlock()
 	if err := h.saveStore(); err != nil {
+		// Take back only what was set here, and only if it is still there.
 		p.mu.Lock()
-		p.spec = old
+		if p.spec.Fingerprint == probed.Fingerprint && p.spec.Host == probed.Host {
+			p.spec.Host, p.spec.AccessCode, p.spec.Fingerprint, p.spec.Model, p.spec.Mode = old.Host, old.AccessCode, old.Fingerprint, old.Model, old.Mode
+		}
 		p.mu.Unlock()
 		h.out.Logf("warn", "saving the printers failed: %v", err)
 		return nil, errCode("storage_failed", "saving failed")

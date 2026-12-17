@@ -144,6 +144,9 @@ func (p *printer) autoLocal(ctx context.Context, host string) {
 			return
 		}
 		sp.AccessCode = code
+		// Nobody confirmed this address: the code only goes to a printer
+		// whose certificate Bambu Lab signed.
+		sp.verifyCA = true
 	}
 	sp.Host = host
 	pctx, cancel := context.WithTimeout(ctx, p.h.probeTimeout()+loginTimeout)
@@ -172,8 +175,14 @@ func (p *printer) autoLocal(ctx context.Context, host string) {
 	}
 	p.mu.Unlock()
 	if err := p.h.saveStore(); err != nil {
+		// Take back only what was set here, and only if it is still there.
 		p.mu.Lock()
-		p.spec = old
+		if p.spec.Host == host {
+			p.spec.Host = old.Host
+			if !moved && p.spec.Fingerprint == fp {
+				p.spec.AccessCode, p.spec.Fingerprint = old.AccessCode, old.Fingerprint
+			}
+		}
 		p.mu.Unlock()
 		p.autoFail("store", "saving failed")
 		return

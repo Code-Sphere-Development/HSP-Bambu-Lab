@@ -125,6 +125,12 @@ func TestAutoLocalAdoptsAddressAndCodeFromTheCloud(t *testing.T) {
 	if first.Host != "192.168.1.40" || first.AccessCode != "SECRETCODE" || first.Fingerprint != "" {
 		t.Errorf("probe spec = host %q pinned %q", first.Host, first.Fingerprint)
 	}
+	if !first.verifyCA {
+		t.Error("the first contact must require a certificate signed by Bambu Lab")
+	}
+	if e.h.get(cloudDev).snapshot().verifyCA {
+		t.Error("verifyCA must not stay in the stored spec")
+	}
 	eventually(t, "camera", func() bool { r, _ := e.sink.state(cid("camera")); return r.avail == pluginsdk.Available })
 	if st, ok := e.storedPrinter(t, cloudDev); !ok || st.Host != "192.168.1.40" || st.AccessCode != "SECRETCODE" || st.Fingerprint != testFP || st.Mode != modeCloud {
 		t.Errorf("printers.json = %+v", st)
