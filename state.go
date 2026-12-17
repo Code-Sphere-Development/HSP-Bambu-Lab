@@ -21,6 +21,23 @@ type printState struct {
 	trayNow string              // validated integer 0-255 as text, "" if invalid
 	// trayNowSeen is set once the printer sent tray_now, valid or not.
 	trayNowSeen bool
+
+	// trayHas remembers which optional tray fields were valid once ("unit/tray/remain_g"),
+	// so the capability does not come and go with the spool.
+	trayHas map[string]bool
+
+	// Hotend rack (device.nozzle.info, see hotend.go). The entries arrive as
+	// partial updates, so they are kept per slot instead of as a replaced list.
+	hot      map[int]map[string]any
+	vortek   bool // an entry with id >= 16 was reported
+	mounted  int  // slot of the mounted tool (entries with addr_id), -1 if none/unknown
+	addrSeen bool
+
+	// version is the last get_version answer (its "info" object); firmware and
+	// product are the last non-empty values of the "ota" module.
+	version  map[string]any
+	firmware string
+	product  string
 }
 
 type amsUnit struct {
@@ -32,10 +49,14 @@ type amsUnit struct {
 	// and only kept when positive (0 means no sensor/heater).
 	humidity, humidityRaw, temp          float64
 	hasHumidity, hasHumidityRaw, hasTemp bool
+
+	// model is the built-in unit type of the printer (AMS 3P ...) taken from
+	// the low nibble of the unit's "info", "" for all other units.
+	model string
 }
 
 func newPrintState() *printState {
-	return &printState{print: map[string]any{}, units: map[string]*amsUnit{}}
+	return &printState{print: map[string]any{}, units: map[string]*amsUnit{}, trayHas: map[string]bool{}, hot: map[int]map[string]any{}, mounted: -1}
 }
 
 // apply merges one MQTT payload. It reports whether the payload was a
@@ -61,23 +82,149 @@ func (s *printState) apply(payload []byte) bool {
 				s.mergeAMS(m)
 			}
 		case "vt_tray", "ipcam":
-			// Nested objects are merged field by field: a partial update must
-			// not drop the fields it does not mention.
-			cur, _ := s.print[k].(map[string]any)
+			// Only objects are taken for these.
 			if nv, ok := v.(map[string]any); ok {
-				if cur == nil {
-					cur = map[string]any{}
+				s.mergeObject(k, nv)
+			}
+			if k == "vt_tray" {
+				if m, ok := s.print[k].(map[string]any); ok {
+					s.noteTray(trayKey{ext: true}, m)
 				}
-				for tk, tv := range nv {
-					cur[tk] = tv
-				}
-				s.print[k] = cur
 			}
 		default:
-			s.print[k] = v
+			if k == "device" {
+				if dev, ok := v.(map[string]any); ok {
+					s.noteDevice(dev)
+				}
+			}
+			if nv, ok := v.(map[string]any); ok {
+				s.mergeObject(k, nv)
+			} else {
+				s.print[k] = v
+			}
 		}
 	}
 	return true
+}
+
+// mergeObject merges a nested object into print[k]: partial updates must not
+// drop the fields they do not mention. Objects are merged recursively, lists
+// and scalars are replaced.
+func (s *printState) mergeObject(k string, nv map[string]any) {
+	if cur, ok := s.print[k].(map[string]any); ok {
+		mergeMaps(cur, nv)
+		return
+	}
+	s.print[k] = nv
+}
+
+func mergeMaps(dst, src map[string]any) {
+	for k, v := range src {
+		if sm, ok := v.(map[string]any); ok {
+			if dm, ok := dst[k].(map[string]any); ok {
+				mergeMaps(dm, sm)
+				continue
+			}
+		}
+		dst[k] = v
+	}
+}
+
+// applyVersion takes the answer to get_version ({"info": {"command":
+// "get_version", "module": [...]}}). It reports whether the payload was one.
+func (s *printState) applyVersion(payload []byte) bool {
+	if len(payload) == 0 || len(payload) > maxReport || !bytesContains(payload, `"get_version"`) {
+		return false
+	}
+	var msg struct {
+		Info map[string]any `json:"info"`
+	}
+	if json.Unmarshal(payload, &msg) != nil || msg.Info == nil {
+		return false
+	}
+	if c, _ := msg.Info["command"].(string); c != "get_version" {
+		return false
+	}
+	mods, _ := msg.Info["module"].([]any)
+	if len(mods) == 0 {
+		return false
+	}
+	s.version = msg.Info
+	if ota := s.module("ota"); ota != nil {
+		if v, _ := ota["sw_ver"].(string); strings.TrimSpace(v) != "" {
+			s.firmware = strings.TrimSpace(v)
+		}
+		if v, _ := ota["product_name"].(string); strings.TrimSpace(v) != "" {
+			s.product = strings.TrimSpace(v)
+		}
+	}
+	return true
+}
+
+func bytesContains(b []byte, sub string) bool { return strings.Contains(string(b), sub) }
+
+// module returns the first version module with the given name, nil if none.
+func (s *printState) module(name string) map[string]any {
+	for _, e := range s.modules() {
+		if n, _ := e["name"].(string); n == name {
+			return e
+		}
+	}
+	return nil
+}
+
+func (s *printState) modules() []map[string]any {
+	list, _ := s.version["module"].([]any)
+	var out []map[string]any
+	for _, e := range list {
+		if m, ok := e.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// path reads a nested value of the merged report ("device", "ctc", "info").
+func (s *printState) path(keys ...string) any {
+	var cur any = s.print
+	for _, k := range keys {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = m[k]
+	}
+	return cur
+}
+
+// intOf reads a whole number from a JSON value (number or numeric string).
+func intOf(v any) (int, bool) {
+	f, ok := toFloat(v)
+	if !ok || f != math.Trunc(f) || f < math.MinInt32 || f > math.MaxInt32 {
+		return 0, false
+	}
+	return int(f), true
+}
+
+// noteTray remembers which optional fields of a slot were valid once.
+func (s *printState) noteTray(k trayKey, m map[string]any) {
+	pre := k.unit + "/" + k.tray + "/"
+	if k.ext {
+		pre = "ext/"
+	}
+	if f, ok := toFloat(m["remain_g"]); ok && f >= 0 {
+		s.trayHas[pre+"remain_g"] = true
+	}
+	if v, _ := m["tray_sub_brands"].(string); strings.TrimSpace(v) != "" {
+		s.trayHas[pre+"sub_brands"] = true
+	}
+}
+
+func (s *printState) trayHasField(k trayKey, field string) bool {
+	if k.ext {
+		return s.trayHas["ext/"+field]
+	}
+	return s.trayHas[k.unit+"/"+k.tray+"/"+field]
 }
 
 // validID accepts 1-3 digits with a value of 0-255 and returns it in
@@ -145,7 +292,7 @@ func (s *printState) mergeAMS(m map[string]any) {
 				continue
 			}
 			tid, ok := validID(asString(tm["id"]))
-			if !ok || len(u.trays) >= 8 && u.trays[tid] == nil {
+			if !ok || len(u.trays) >= maxTrays && u.trays[tid] == nil {
 				continue
 			}
 			cur := u.trays[tid]
@@ -155,6 +302,12 @@ func (s *printState) mergeAMS(m map[string]any) {
 			}
 			for k, v := range tm {
 				cur[k] = v
+			}
+			s.noteTray(trayKey{unit: id, tray: tid}, cur)
+		}
+		if v, ok := um["info"]; ok {
+			if n, ok := amsInfo(v); ok {
+				u.model = rackAMSTypes[n&0xF]
 			}
 		}
 	}
@@ -263,7 +416,7 @@ func (s *printState) errors() []string {
 
 // hasChamber says whether the report carries a chamber temperature.
 func (s *printState) hasChamber() bool {
-	_, ok := s.num("chamber_temper")
+	_, ok := s.chamber()
 	return ok
 }
 

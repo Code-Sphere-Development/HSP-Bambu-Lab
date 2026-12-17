@@ -19,8 +19,8 @@ import (
 var pushAll = []byte(`{"pushing":{"sequence_id":"0","command":"pushall"}}`)
 
 // getVersion asks for the firmware and module versions (pybambu commands.py
-// GET_VERSION). Sent on the cloud connection with the first pushall; the
-// plugin does not evaluate the answer yet.
+// GET_VERSION). Sent with the first pushall on every connection; the answer
+// gives the model, the firmware and the names of built-in filament units.
 var getVersion = []byte(`{"info":{"sequence_id":"0","command":"get_version"}}`)
 
 // cloudMinRefresh is the shortest interval of full status requests over the
@@ -202,6 +202,17 @@ func (p *printer) onMessage(payload []byte) {
 		return
 	}
 	p.mu.Lock()
+	if p.st.applyVersion(payload) {
+		save := p.adoptModel()
+		p.mu.Unlock()
+		if save {
+			if err := p.h.saveStore(); err != nil {
+				p.h.out.Logf("warn", "saving the model of %s failed: %v", p.snapshot().Name, err)
+			}
+		}
+		p.flush()
+		return
+	}
 	ok := p.st.apply(payload)
 	if ok {
 		p.peerDown = false
@@ -210,6 +221,23 @@ func (p *printer) onMessage(payload []byte) {
 	if ok {
 		p.flush()
 	}
+}
+
+// adoptModel takes the model from the get_version answer when the spec has
+// none (or only one that is not a known code), so it is kept in the store and
+// the device is reported again. The caller holds p.mu; true means the store
+// must be saved.
+func (p *printer) adoptModel() bool {
+	if modelName(p.spec.Model, p.spec.Serial) != "" {
+		return false
+	}
+	code := modelFromProduct(p.st.product)
+	if code == "" {
+		return false
+	}
+	p.spec.Model = code
+	p.sig = "" // the device is upserted again with its model
+	return true
 }
 
 // cloudEventName returns the name of a broker event ({"event":{"event":
@@ -447,9 +475,7 @@ func (p *printer) run(ctx context.Context) {
 		p.mu.Unlock()
 		p.recovered()
 		p.flush()
-		if via == modeCloud {
-			_ = c.publish(getVersion)
-		}
+		_ = c.publish(getVersion)
 		_ = c.publish(pushAll)
 		tick := time.NewTicker(p.refreshInterval(via))
 		// An automatic printer on the cloud looks for its local way now and then.
@@ -496,6 +522,7 @@ func (p *printer) run(ctx context.Context) {
 				localTick, localC = nil, nil
 				tick.Reset(p.refreshInterval(via))
 				p.h.out.Logf("info", "%s: reached the printer locally again", sp.Name)
+				_ = c.publish(getVersion)
 				_ = c.publish(pushAll)
 				p.flush()
 			}

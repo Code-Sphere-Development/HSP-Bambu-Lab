@@ -43,8 +43,9 @@ func TestStartReportsDeviceUnavailableUntilConnected(t *testing.T) {
 
 func TestMappingOfAFullReport(t *testing.T) {
 	_, sink, l, c := connect(t)
-	if got := c.all(); len(got) == 0 || !strings.Contains(got[0], `"pushall"`) {
-		t.Errorf("no pushall after connect: %v", got)
+	// The version request goes first, then the full status request.
+	if got := c.all(); len(got) < 2 || !strings.Contains(got[0], `"get_version"`) || !strings.Contains(got[1], `"pushall"`) {
+		t.Errorf("no get_version and pushall after connect: %v", got)
 	}
 	l.callbacks().message([]byte(fullReport))
 	want := map[string]map[string]any{

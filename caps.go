@@ -125,7 +125,13 @@ func defs(sp spec, locale string, s *printState) []capDef {
 	temp("bed", "bed", "bed_temper")
 	temp("bed_target", "bed_target", "bed_target_temper")
 	if enclosedModels[modelName(sp.Model, sp.Serial)] || s.hasChamber() {
-		temp("chamber", "chamber", "chamber_temper")
+		add(sensorCap(id("chamber"), "chamber", t("chamber"), "°C", "temperature", false), func(s *printState) value {
+			v, ok := s.chamber()
+			if !ok {
+				return unknownValue
+			}
+			return known("value", round1(v))
+		})
 	}
 
 	fan := func(key, name, field string, diag bool) {
@@ -232,6 +238,8 @@ func defs(sp spec, locale string, s *printState) []capDef {
 			})
 	}
 
+	out = append(out, extraDefs(sp, locale, s)...)
+
 	if s.trayNowSeen {
 		activeCap := sensorCap(id("active_tray"), "active_tray", t("active_tray"), "", "", false)
 		activeCap.Attributes = map[string]any{"value_labels": activeTrayLabels(locale, s)}
@@ -244,10 +252,14 @@ func defs(sp spec, locale string, s *printState) []capDef {
 	}
 
 	for _, k := range s.trays() {
-		out = append(out, trayDefs(sp.Serial, locale, k)...)
+		model := ""
+		if !k.ext {
+			model = s.unitModel(s.units[k.unit])
+		}
+		out = append(out, trayDefs(sp.Serial, locale, k, model, s)...)
 	}
 	for _, uid := range s.unitIDs() {
-		out = append(out, unitDefs(sp.Serial, locale, uid, s.units[uid])...)
+		out = append(out, unitDefs(sp.Serial, locale, uid, s.units[uid], s.unitModel(s.units[uid]))...)
 	}
 	return out
 }
@@ -279,7 +291,12 @@ func activeTrayLabels(locale string, s *printState) map[string]string {
 	return m
 }
 
-func unitLabel(locale, unit string) string {
+// unitLabel names an AMS unit: built-in units (model "AMS 3P") by their type,
+// the others by their number.
+func unitLabel(locale, unit, model string) string {
+	if model != "" {
+		return model
+	}
 	n, err := strconv.Atoi(unit)
 	if err != nil {
 		return unit // unreachable: unit ids are validated in mergeAMS
@@ -292,9 +309,9 @@ func unitLabel(locale, unit string) string {
 
 // unitDefs are the sensors of one AMS unit (humidity index, temperature),
 // present only when the unit reports them.
-func unitDefs(serial, locale, uid string, u *amsUnit) []capDef {
+func unitDefs(serial, locale, uid string, u *amsUnit, model string) []capDef {
 	var out []capDef
-	label := unitLabel(locale, uid)
+	label := unitLabel(locale, uid, model)
 	base := fmt.Sprintf("%s/ams%s", serial, uid)
 	// Newer firmware reports the humidity in percent (humidity_raw); the
 	// 1-5 index is a separate, diagnostic capability used only without it. Its
@@ -338,9 +355,13 @@ func trayID(serial string, k trayKey) string {
 	return fmt.Sprintf("%s/ams%s_%s", serial, k.unit, k.tray)
 }
 
-func trayLabel(locale string, k trayKey) string {
+func trayLabel(locale string, k trayKey, model string) string {
 	if k.ext {
 		return text(locale, "ext")
+	}
+	if model != "" {
+		slot, _ := strconv.Atoi(k.tray)
+		return textf(locale, "ams_model_slot", model, slot+1)
 	}
 	slot, _ := strconv.Atoi(k.tray) // ids are validated in mergeAMS
 	unit, _ := strconv.Atoi(k.unit)
@@ -350,12 +371,14 @@ func trayLabel(locale string, k trayKey) string {
 	return textf(locale, "ams", fmt.Sprint(unit+1), slot+1)
 }
 
-// trayDefs are the three sensors of one filament slot.
-func trayDefs(serial, locale string, k trayKey) []capDef {
+// trayDefs are the sensors of one filament slot: material, remaining
+// percentage and color, plus the remaining weight and the product line once
+// the slot reported them.
+func trayDefs(serial, locale string, k trayKey, model string, st *printState) []capDef {
 	base := trayID(serial, k)
-	label := trayLabel(locale, k)
+	label := trayLabel(locale, k, model)
 	t := func(key string) string { return label + ": " + text(locale, key) }
-	return []capDef{
+	list := []capDef{
 		{sensorCap(base+"/material", "tray_material_"+traySuffix(k), t("material"), "", "", false), func(s *printState) value {
 			m := s.trayData(k)
 			if m == nil {
@@ -386,6 +409,25 @@ func trayDefs(serial, locale string, k trayKey) []capDef {
 			return known("value", trayColor(m["tray_color"]))
 		}},
 	}
+	if st.trayHasField(k, "remain_g") {
+		list = append(list, capDef{sensorCap(base+"/remaining_g", "tray_remaining_g_"+traySuffix(k), t("tray_remaining_g"), "g", "", false), func(s *printState) value {
+			v, ok := toFloat(s.trayData(k)["remain_g"])
+			if !ok || v < 0 {
+				return unknownValue // -1: the AMS does not know
+			}
+			return known("value", math.Round(v))
+		}})
+	}
+	if st.trayHasField(k, "sub_brands") {
+		list = append(list, capDef{sensorCap(base+"/sub_brand", "tray_sub_brand_"+traySuffix(k), t("tray_sub_brand"), "", "", false), func(s *printState) value {
+			v, _ := s.trayData(k)["tray_sub_brands"].(string)
+			if strings.TrimSpace(v) == "" {
+				return unknownValue
+			}
+			return known("value", strings.TrimSpace(v))
+		}})
+	}
+	return list
 }
 
 func traySuffix(k trayKey) string {
@@ -395,11 +437,12 @@ func traySuffix(k trayKey) string {
 	return k.unit + "_" + k.tray
 }
 
-// signature identifies the capability list; a change needs a new UpsertDevice.
+// signature identifies the capability list (IDs and names); a change needs a
+// new UpsertDevice.
 func signature(d []capDef) string {
 	ids := make([]string, len(d))
 	for i, c := range d {
-		ids[i] = c.cap.ExternalID
+		ids[i] = c.cap.ExternalID + "=" + c.cap.Name
 	}
 	return strings.Join(ids, "|")
 }
