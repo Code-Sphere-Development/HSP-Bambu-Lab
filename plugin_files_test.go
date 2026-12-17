@@ -223,3 +223,17 @@ func TestPageWorksInSandbox(t *testing.T) {
 		t.Error("actions go through window.smarthome.pluginAction")
 	}
 }
+
+// A custom element is connected again whenever its parent re-inserts it, and
+// a second attachShadow throws; in the sandbox frame any error ends the page.
+func TestPageAttachesShadowOnce(t *testing.T) {
+	lines := strings.Split(readPage(t), "\n")
+	for i, l := range lines {
+		if !strings.Contains(l, "attachShadow(") || strings.Contains(l, "if (!this.shadowRoot)") {
+			continue
+		}
+		if i == 0 || !strings.Contains(lines[i-1], "if (this.shadowRoot) return;") {
+			t.Errorf("line %d: attachShadow without a guard against a second connectedCallback", i+1)
+		}
+	}
+}

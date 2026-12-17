@@ -186,7 +186,7 @@ class BambuPage extends HTMLElement {
   confirmLogout = false;
 
   async connectedCallback() {
-    this.attachShadow({ mode: 'open' });
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     await loadTexts();
     await this.refresh();
     this.timer = setInterval(() => this.refresh(true), REFRESH_MS);
@@ -349,7 +349,7 @@ class BambuAddPage extends HTMLElement {
   pane = null;
 
   async connectedCallback() {
-    this.attachShadow({ mode: 'open' });
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     await loadTexts();
     this.pane = document.createElement('bambu-cloud-pane');
     this.pane.addEventListener('cloud-changed', () => this.loadCloud());
@@ -535,6 +535,9 @@ class BambuCloudPane extends HTMLElement {
   inputs = {};
 
   async connectedCallback() {
+    // The add page re-inserts this element whenever it renders; a second
+    // attachShadow would throw (and the sandbox ends the page on any error).
+    if (this.shadowRoot) return;
     this.attachShadow({ mode: 'open' });
     await loadTexts();
     this.render();
