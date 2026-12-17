@@ -46,6 +46,8 @@ type handler struct {
 	backoffBase time.Duration // first reconnect delay, 2 s if zero
 	cmdRefresh  time.Duration // second status request after a command, 2 s if zero
 	probeWait   time.Duration // wait for the first report when adding, 6 s if zero
+	autoRetry   time.Duration // wait after a failed automatic local setup, 10 min if zero (autolocal.go)
+	autoSlow    time.Duration // the same after autoFastTries failures in a row, 1 h if zero
 }
 
 func main() { pluginsdk.Run("bambulab", &handler{}) }

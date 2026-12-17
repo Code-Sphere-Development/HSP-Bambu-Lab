@@ -50,13 +50,17 @@ type printer struct {
 
 	tun *tunnel // camera tunnel, opened by the first Stream (camera.go)
 
+	// Automatic local setup of a cloud printer (autolocal.go).
+	auto autoState
+
+	ctx    context.Context // lives as long as the current run
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
 func (h *handler) startPrinter(sp spec) *printer {
 	ctx, cancel := context.WithCancel(h.ctx)
-	p := &printer{h: h, spec: sp, st: newPrintState(), sent: map[string]string{}, cancel: cancel, done: make(chan struct{}),
+	p := &printer{h: h, spec: sp, st: newPrintState(), sent: map[string]string{}, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		reason: pluginsdk.ReasonNoResponse}
 	h.mu.Lock()
 	h.printer[sp.Serial] = p
@@ -82,9 +86,9 @@ func (p *printer) restart() {
 	case <-done:
 	case <-time.After(5 * time.Second):
 	}
-	ctx, cancel2 := context.WithCancel(p.h.ctx)
+	ctx2, cancel2 := context.WithCancel(p.h.ctx)
 	p.mu.Lock()
-	p.cancel, p.done = cancel2, make(chan struct{})
+	p.ctx, p.cancel, p.done = ctx2, cancel2, make(chan struct{})
 	p.connected, p.conn, p.transport, p.peerDown = false, nil, "", false
 	p.reason = pluginsdk.ReasonNoResponse
 	d := p.done
@@ -92,7 +96,7 @@ func (p *printer) restart() {
 	p.flush()
 	go func() {
 		defer close(d)
-		p.run(ctx)
+		p.run(ctx2)
 	}()
 }
 
@@ -107,6 +111,7 @@ func (p *printer) stop() {
 	case <-done:
 	case <-time.After(5 * time.Second):
 	}
+	p.waitAuto()
 	if err := p.h.out.RemoveDevice(p.snapshot().extID()); err != nil {
 		p.h.out.Logf("warn", "removing a device failed: %v", err)
 	}
@@ -218,6 +223,7 @@ func (p *printer) onMessage(payload []byte) {
 	p.mu.Unlock()
 	if ok {
 		p.flush()
+		p.maybeAutoLocal()
 	}
 }
 

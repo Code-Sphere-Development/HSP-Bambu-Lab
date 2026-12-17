@@ -347,14 +347,21 @@ func bearer(token string) map[string]string {
 }
 
 // cloudDevice is a printer bound to the account (iot-service/api/user/bind).
-// The reply also holds the printer's access code; it is not read at all.
+// The reply also holds the printer's LAN access code (dev_access_code). It is
+// kept in memory only, used for the automatic local setup (autolocal.go) and
+// never part of an action result or a log line: the view types of the actions
+// copy single fields, and String/GoString hide the code from fmt.
 type cloudDevice struct {
-	Serial  string
-	Name    string
-	Model   string // model code ("C12", "BL-P001"), "" if unknown
-	Product string // product name as the cloud calls it
-	Online  bool
+	Serial     string
+	Name       string
+	Model      string // model code ("C12", "BL-P001"), "" if unknown
+	Product    string // product name as the cloud calls it
+	Online     bool
+	AccessCode string `json:"-"` // "" if the cloud sent none or an unusable one
 }
+
+func (d cloudDevice) String() string   { return "cloudDevice(" + d.Serial + ")" }
+func (d cloudDevice) GoString() string { return d.String() }
 
 // devices is get_device_list: GET iot-service/api/user/bind. A rejected
 // token (401/403 that is not a Cloudflare block) is errTokenRejected.
@@ -377,6 +384,7 @@ func (a *cloudAPI) devices(ctx context.Context, token string) ([]cloudDevice, er
 			Online  bool   `json:"online"`
 			Model   string `json:"dev_model_name"`
 			Product string `json:"dev_product_name"`
+			Code    string `json:"dev_access_code"`
 		} `json:"devices"`
 	}
 	if err := json.Unmarshal(r.body, &in); err != nil {
@@ -390,8 +398,11 @@ func (a *cloudAPI) devices(ctx context.Context, token string) ([]cloudDevice, er
 			continue
 		}
 		seen[sn] = true
-		d := cloudDevice{Serial: sn, Name: cleanText(d.Name, maxNameLen), Model: cleanModel(d.Model), Product: cleanText(d.Product, 32), Online: d.Online}
-		out = append(out, d)
+		dev := cloudDevice{Serial: sn, Name: cleanText(d.Name, maxNameLen), Model: cleanModel(d.Model), Product: cleanText(d.Product, 32), Online: d.Online}
+		if validAccessCode(d.Code) {
+			dev.AccessCode = d.Code
+		}
+		out = append(out, dev)
 		if len(out) >= maxCloudDevices {
 			break
 		}
