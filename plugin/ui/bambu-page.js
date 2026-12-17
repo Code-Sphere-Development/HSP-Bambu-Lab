@@ -159,9 +159,11 @@ const style = `
   button.primary { background: var(--color-accent, #0c625c); color: var(--color-accent-text, #fff); }
   button.danger { background: var(--color-problem, #c0392b); color: #fff; }
 
-  /* The diagnostics dialog: a fixed layer inside the page, never wider than the frame. */
+  /* The diagnostics dialog: a fixed layer inside the page, never wider than the frame.
+     The frame is only as tall as the page, so the page is made tall enough while it is open. */
+  :host(.diag-open) { min-height: 34rem; box-sizing: border-box; }
   .backdrop {
-    position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+    position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-start; justify-content: center;
     padding: 1rem; box-sizing: border-box; background: color-mix(in srgb, #000 55%, transparent);
   }
   .modal {
@@ -173,7 +175,7 @@ const style = `
   .modal p { margin: 0; }
   .modal:focus { outline: none; }
   textarea.raw {
-    font: .8rem ui-monospace, monospace; box-sizing: border-box; width: 100%; height: 50vh; min-height: 10rem; resize: vertical;
+    font: .8rem ui-monospace, monospace; box-sizing: border-box; width: 100%; height: 18rem; min-height: 8rem; flex: 0 1 auto; resize: vertical;
     white-space: pre; overflow: auto; padding: var(--space-2, .5rem); border-radius: var(--radius-m, .625rem);
     border: 1px solid var(--color-border, #8884); background: var(--color-surface-raised, #fff); color: var(--color-text, inherit);
   }
@@ -242,6 +244,7 @@ class BambuPage extends HTMLElement {
     parts.push(el('p', {}, button(tr('bambulab.ui.refresh'), () => this.refresh())));
     this.diagArea = null;
     this.diagBox = null;
+    this.classList.toggle('diag-open', Boolean(this.diag));
     if (this.diag) parts.push(this.diagModal());
     this.shadowRoot.replaceChildren(...parts);
     if (this.diag && this.diagFocus) {
