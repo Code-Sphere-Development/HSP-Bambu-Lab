@@ -76,15 +76,15 @@ func TestManifest(t *testing.T) {
 	if got["version"] != pluginVersion {
 		t.Errorf("manifest version %s, code %s", got["version"], pluginVersion)
 	}
-	if n := strings.Count(m, "min: admin"); n != 16 { // 2 pages + 14 actions
-		t.Errorf("%d admin-only entries, want 16", n)
+	if n := strings.Count(m, "min: admin"); n != 17 { // 2 pages + 15 actions
+		t.Errorf("%d admin-only entries, want 17", n)
 	}
 	for _, bad := range []string{"min: control", "min: view"} {
 		if strings.Contains(m, bad) {
 			t.Errorf("manifest has %q", bad)
 		}
 	}
-	for _, a := range []string{"status", "list", "discover", "add", "remove", "cloud_status", "cloud_login", "cloud_verify", "cloud_resend",
+	for _, a := range []string{"status", "list", "discover", "add", "remove", "raw", "cloud_status", "cloud_login", "cloud_verify", "cloud_resend",
 		"cloud_token", "cloud_logout", "cloud_devices", "add_cloud", "set_mode"} {
 		if !strings.Contains(m, "{id: "+a+", min: admin}") {
 			t.Errorf("action %s missing or not admin-only", a)
@@ -213,7 +213,7 @@ func TestPageWorksInSandbox(t *testing.T) {
 	}
 	for _, call := range regexp.MustCompile(`call\('(\w+)'`).FindAllStringSubmatch(js, -1) {
 		switch call[1] {
-		case "list", "add", "remove", "discover", "cloud_status", "cloud_login", "cloud_verify", "cloud_resend", "cloud_token", "cloud_logout",
+		case "list", "add", "remove", "raw", "discover", "cloud_status", "cloud_login", "cloud_verify", "cloud_resend", "cloud_token", "cloud_logout",
 			"cloud_devices", "add_cloud", "set_mode":
 		default:
 			t.Errorf("page calls action %q", call[1])

@@ -31,6 +31,7 @@ ui:
     - {id: discover, min: admin}   # listens for the printers' SSDP announcements on the private networks
     - {id: add, min: admin}   # the access code is used for the connection and stored in the data directory
     - {id: remove, min: admin}
+    - {id: raw, min: admin}   # the merged report of a printer with private values replaced (diagnostics dialog)
     - {id: cloud_status, min: admin}
     - {id: cloud_login, min: admin}   # the password is sent once to the Bambu cloud and never stored
     - {id: cloud_verify, min: admin}   # e-mail/SMS or 2FA code of a login in progress

@@ -14,7 +14,7 @@ import (
 func errCode(code, msg string) error { return pluginsdk.Errorf(code, "%s", msg) }
 
 // Action implements the plugin actions of the UI pages (all admin-only, see
-// plugin.yaml): status, list, discover, add, remove and the cloud actions
+// plugin.yaml): status, list, discover, add, remove, raw and the cloud actions
 // (cloud.go, cloud_actions.go). No result holds an access code, a password
 // or a token.
 func (h *handler) Action(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
@@ -33,6 +33,8 @@ func (h *handler) Action(ctx context.Context, action string, payload json.RawMes
 		res, err = h.actionAdd(ctx, payload)
 	case "remove":
 		res, err = h.actionRemove(payload)
+	case "raw":
+		res, err = h.actionRaw(payload)
 	case "cloud_status":
 		res = h.actionCloudStatus()
 	case "cloud_login":
@@ -310,6 +312,26 @@ func probeError(err error) error {
 		return errCode("cancelled", "cancelled")
 	}
 	return errCode("unreachable", "the printer could not be reached")
+}
+
+// actionRaw returns the merged report of one printer with private values
+// replaced (rawreport.go), for the diagnostics dialog.
+func (h *handler) actionRaw(payload json.RawMessage) (any, error) {
+	var in struct {
+		Serial string `json:"serial"`
+	}
+	if !decodeStrict(payload, &in) {
+		return nil, errCode("invalid_args", "payload must be an object with serial")
+	}
+	serial, err := normalizeSerial(in.Serial)
+	if err != nil {
+		return nil, errCode("invalid_serial", err.Error())
+	}
+	p := h.get(serial)
+	if p == nil {
+		return nil, errCode("not_found", "printer not found")
+	}
+	return p.rawReport(), nil
 }
 
 func (h *handler) actionRemove(payload json.RawMessage) (any, error) {

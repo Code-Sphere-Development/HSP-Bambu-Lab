@@ -158,6 +158,29 @@ const style = `
   button.primary, button.danger { min-height: var(--control-height, 2.5rem); padding-inline: var(--space-4, 1rem); border-color: transparent; }
   button.primary { background: var(--color-accent, #0c625c); color: var(--color-accent-text, #fff); }
   button.danger { background: var(--color-problem, #c0392b); color: #fff; }
+
+  /* The diagnostics dialog: a fixed layer inside the page, never wider than the frame. */
+  .backdrop {
+    position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+    padding: 1rem; box-sizing: border-box; background: color-mix(in srgb, #000 55%, transparent);
+  }
+  .modal {
+    display: flex; flex-direction: column; gap: .6rem; box-sizing: border-box; width: min(100%, 56rem); max-height: 100%; overflow: auto;
+    padding: 1rem; border-radius: var(--radius-m, .625rem); border: 1px solid var(--color-border, #8884);
+    background: var(--color-surface-raised, #fff); color: var(--color-text, inherit);
+  }
+  .modal h3 { margin: 0; overflow-wrap: anywhere; }
+  .modal p { margin: 0; }
+  .modal:focus { outline: none; }
+  textarea.raw {
+    font: .8rem ui-monospace, monospace; box-sizing: border-box; width: 100%; height: 50vh; min-height: 10rem; resize: vertical;
+    white-space: pre; overflow: auto; padding: var(--space-2, .5rem); border-radius: var(--radius-m, .625rem);
+    border: 1px solid var(--color-border, #8884); background: var(--color-surface-raised, #fff); color: var(--color-text, inherit);
+  }
+  textarea.raw:focus-visible { outline: 2px solid var(--color-accent, #0c625c); outline-offset: 1px; }
+  @media (prefers-color-scheme: dark) {
+    .modal, textarea.raw { background: var(--color-surface-raised, #1e1e1e); color: var(--color-text, #e8e8e8); }
+  }
 `;
 
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
@@ -184,6 +207,11 @@ class BambuPage extends HTMLElement {
   message = null; // {kind: 'error' | 'ok', text}
   confirmSerial = null; // serial waiting for the removal confirmation
   confirmLogout = false;
+  diag = null; // the open diagnostics dialog: {serial, name, status: 'loading' | 'ok' | 'error', text}
+  diagToken = null; // identifies the request whose answer the dialog still waits for
+  diagArea = null;
+  diagBox = null;
+  diagFocus = false; // move the focus into the dialog after the next render
 
   async connectedCallback() {
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
@@ -203,6 +231,8 @@ class BambuPage extends HTMLElement {
     } catch (e) {
       if (!quiet) this.message = { kind: 'error', text: `${tr('bambulab.ui.error')}: ${errorText(e)}` };
     }
+    // The open dialog is not rebuilt: its text would lose the selection and the scroll position.
+    if (this.diag) return;
     this.render();
   }
 
@@ -210,7 +240,106 @@ class BambuPage extends HTMLElement {
     const parts = [el('style', { textContent: style }), ...messageNodes(this.message)];
     if (this.data) parts.push(this.cloudBlock(this.data.cloud), this.table(sortedByName(this.data.printers)));
     parts.push(el('p', {}, button(tr('bambulab.ui.refresh'), () => this.refresh())));
+    this.diagArea = null;
+    this.diagBox = null;
+    if (this.diag) parts.push(this.diagModal());
     this.shadowRoot.replaceChildren(...parts);
+    if (this.diag && this.diagFocus) {
+      this.diagFocus = false;
+      try {
+        (this.diagArea || this.diagBox).focus({ preventScroll: true });
+      } catch {
+        // focus is a convenience only
+      }
+    }
+  }
+
+  /** The diagnostics dialog: the report as text in a read-only box, select-all button, close. */
+  diagModal() {
+    const d = this.diag;
+    const body = [];
+    if (d.status === 'loading') {
+      body.push(el('p', { className: 'meta', role: 'status', textContent: tr('bambulab.ui.diag_loading') }));
+    } else if (d.status === 'error') {
+      body.push(el('p', { className: 'error', role: 'alert', textContent: d.text }));
+    } else {
+      const area = el('textarea', { className: 'raw', readOnly: true, spellcheck: false, wrap: 'off', value: d.text });
+      area.setAttribute('aria-label', tr('bambulab.ui.diag_title', { name: d.name }));
+      this.diagArea = area;
+      body.push(el('p', { className: 'meta', textContent: tr('bambulab.ui.diag_hint') }), area);
+    }
+    const selectAll = button(tr('bambulab.ui.diag_select_all'), () => this.selectAll());
+    selectAll.disabled = d.status !== 'ok';
+    const box = el('div', { className: 'modal', role: 'dialog', tabIndex: -1 },
+      el('h3', { id: 'diag-title', textContent: tr('bambulab.ui.diag_title', { name: d.name }) }), ...body,
+      el('div', { className: 'row' }, selectAll, button(tr('bambulab.ui.diag_close'), () => this.closeDiag(), 'primary')));
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-labelledby', 'diag-title');
+    box.addEventListener('keydown', (ev) => this.diagKey(ev, box));
+    this.diagBox = box;
+    const backdrop = el('div', { className: 'backdrop' }, box);
+    backdrop.addEventListener('click', (ev) => {
+      if (ev.target === backdrop) this.closeDiag();
+    });
+    return backdrop;
+  }
+
+  /** Escape closes the dialog, Tab stays inside it. */
+  diagKey(ev, box) {
+    try {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        this.closeDiag();
+      } else if (ev.key === 'Tab') {
+        const items = [...box.querySelectorAll('button:not(:disabled), textarea')];
+        if (items.length === 0) return;
+        const active = this.shadowRoot.activeElement;
+        const i = items.indexOf(active);
+        const next = ev.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i === items.length - 1 ? 0 : i + 1);
+        ev.preventDefault();
+        items[next].focus();
+      }
+    } catch {
+      // keyboard help only
+    }
+  }
+
+  /** Selects the whole text (no clipboard API in the sandbox): the user copies it. */
+  selectAll() {
+    const area = this.diagArea;
+    if (!area) return;
+    try {
+      area.focus();
+      area.select();
+      area.setSelectionRange(0, area.value.length);
+    } catch {
+      // nothing to select
+    }
+  }
+
+  async openDiag(p) {
+    const token = {};
+    this.diagToken = token;
+    this.diag = { serial: p.serial, name: p.name, status: 'loading', text: '' };
+    this.diagFocus = true;
+    this.render();
+    let next;
+    try {
+      const res = await call('raw', { serial: p.serial });
+      next = { status: 'ok', text: String(JSON.stringify(res, null, 2) ?? '') };
+    } catch (e) {
+      next = { status: 'error', text: errorText(e) };
+    }
+    if (this.diagToken !== token || !this.diag) return;
+    Object.assign(this.diag, next);
+    this.diagFocus = true;
+    this.render();
+  }
+
+  closeDiag() {
+    this.diag = null;
+    this.diagToken = null;
+    this.render();
   }
 
   /** The Bambu cloud login: state, hint where to log in, logout. No token is ever shown. */
@@ -306,7 +435,8 @@ class BambuPage extends HTMLElement {
         button(tr('bambulab.ui.remove_yes'), () => this.remove(p), 'danger'),
         button(tr('bambulab.ui.remove_no'), () => { this.confirmSerial = null; this.render(); })];
     }
-    return [button(tr('bambulab.ui.remove'), () => { this.confirmSerial = p.serial; this.render(); })];
+    return [button(tr('bambulab.ui.diag'), () => this.openDiag(p)),
+      button(tr('bambulab.ui.remove'), () => { this.confirmSerial = p.serial; this.render(); })];
   }
 
   async remove(p) {
