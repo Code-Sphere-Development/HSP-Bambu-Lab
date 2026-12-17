@@ -138,7 +138,7 @@ func (h *handler) actionDiscover(ctx context.Context) (any, error) {
 			name = defaultName(sp)
 		}
 		out = append(out, foundView{Serial: f.Serial, Name: name, Host: f.Host, Model: modelName(f.ModelCode, f.Serial),
-			ModelCode: f.ModelCode, Added: h.get(f.Serial) != nil})
+			ModelCode: f.ModelCode, Added: h.hasLocalPrinter(f.Serial)})
 	}
 	return map[string]any{"printers": out}, nil
 }
@@ -187,13 +187,16 @@ func (h *handler) actionAdd(ctx context.Context, payload json.RawMessage) (any, 
 		return nil, errCode("busy", "another printer is being added")
 	}
 	defer h.addMu.Unlock()
-	if h.get(serial) != nil {
+	// A printer that was added through the cloud only may get its local
+	// access here (camera and local control need it); it stays the same device.
+	existing := h.get(serial)
+	if existing != nil && existing.snapshot().hasLocal() {
 		return nil, errCode("duplicate", "this printer is already added")
 	}
 	h.mu.Lock()
 	n := len(h.printer)
 	h.mu.Unlock()
-	if n >= maxPrinters {
+	if existing == nil && n >= maxPrinters {
 		return nil, errCode("too_many", "too many printers")
 	}
 	mode := in.Mode
@@ -235,6 +238,9 @@ func (h *handler) actionAdd(ctx context.Context, payload json.RawMessage) (any, 
 	}
 	sp.Fingerprint = fp
 	sp.Mode = mode
+	if existing != nil {
+		return h.addLocalAccess(existing, sp, warning)
+	}
 	h.mu.Lock()
 	if h.printer == nil || h.ctx == nil {
 		h.mu.Unlock()
@@ -253,6 +259,38 @@ func (h *handler) actionAdd(ctx context.Context, payload json.RawMessage) (any, 
 	h.out.Logf("info", "added %s (%s)", sp.Name, sp.Serial)
 	return map[string]any{"serial": sp.Serial, "name": sp.Name, "host": sp.Host, "model": modelName(sp.Model, sp.Serial),
 		"fingerprint": fp, "warning": warning}, nil
+}
+
+// hasLocalPrinter says whether the printer is known with local access data.
+func (h *handler) hasLocalPrinter(serial string) bool {
+	p := h.get(serial)
+	return p != nil && p.snapshot().hasLocal()
+}
+
+// addLocalAccess gives a cloud-only printer the checked local access data of
+// probed (address, access code, pinned certificate). Name and device stay;
+// the mode becomes automatic: locally first, the cloud as the fallback.
+func (h *handler) addLocalAccess(p *printer, probed spec, warning string) (any, error) {
+	old := p.snapshot()
+	p.mu.Lock()
+	p.spec.Host, p.spec.AccessCode, p.spec.Fingerprint = probed.Host, probed.AccessCode, probed.Fingerprint
+	if p.spec.Model == "" {
+		p.spec.Model = probed.Model
+	}
+	p.spec.Mode = modeAuto
+	sp := p.spec
+	p.mu.Unlock()
+	if err := h.saveStore(); err != nil {
+		p.mu.Lock()
+		p.spec = old
+		p.mu.Unlock()
+		h.out.Logf("warn", "saving the printers failed: %v", err)
+		return nil, errCode("storage_failed", "saving failed")
+	}
+	p.restart()
+	h.out.Logf("info", "%s (%s) now has local access", sp.Name, sp.Serial)
+	return map[string]any{"serial": sp.Serial, "name": sp.Name, "host": sp.Host, "model": modelName(sp.Model, sp.Serial),
+		"fingerprint": sp.Fingerprint, "warning": warning, "upgraded": true}, nil
 }
 
 func (h *handler) lookup(ctx context.Context, serial string) (found, bool) {

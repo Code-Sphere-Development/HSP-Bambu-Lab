@@ -28,7 +28,7 @@ import (
 // limited in size and time.
 
 // pluginVersion is the version in plugin/plugin.yaml (a test keeps them equal).
-const pluginVersion = "0.4.1"
+const pluginVersion = "0.4.2"
 
 const (
 	regionWorld = "world"

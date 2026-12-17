@@ -567,3 +567,38 @@ func TestStatusHasCloudAndNoToken(t *testing.T) {
 	}
 	e.noSecrets(t, st, ls)
 }
+
+// A printer added through the cloud only gets its local access with the
+// normal "add": same device and name, automatic mode, and only then a
+// second "add" is a duplicate.
+func TestAddGivesCloudPrinterLocalAccess(t *testing.T) {
+	c := &fakeConn{}
+	e := newCloudEnv(t, nil, func(h *handler, e *cloudEnv) { e.local.results = []dialResult{{conn: c, fp: testFP}} })
+	e.login(t)
+	if _, err := act(t, e.h, "add_cloud", map[string]any{"serial": cloudDev}); err != nil {
+		t.Fatal(err)
+	}
+	before := e.h.get(cloudDev)
+	if before.snapshot().hasLocal() {
+		t.Fatal("cloud printer already has local access")
+	}
+	res, err := act(t, e.h, "add", map[string]any{"serial": cloudDev, "host": "192.168.1.40", "access_code": testCode, "name": "Anderer Name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["upgraded"] != true || res["name"] != "Werkstatt P1S" || res["fingerprint"] != testFP {
+		t.Errorf("result = %v", res)
+	}
+	p := e.h.get(cloudDev)
+	sp := p.snapshot()
+	if p != before || !sp.hasLocal() || sp.Host != "192.168.1.40" || sp.Fingerprint != testFP || sp.mode() != modeAuto || sp.Name != "Werkstatt P1S" {
+		t.Errorf("spec after the upgrade: host %q mode %q name %q local %v same %v", sp.Host, sp.mode(), sp.Name, sp.hasLocal(), p == before)
+	}
+	raw, _ := os.ReadFile(filepath.Join(e.dir, storeFile))
+	if !strings.Contains(string(raw), `"mode": "auto"`) || !strings.Contains(string(raw), `"host": "192.168.1.40"`) {
+		t.Errorf("printers.json = %s", raw)
+	}
+	if _, err := act(t, e.h, "add", map[string]any{"serial": cloudDev, "host": "192.168.1.40", "access_code": testCode}); codeOf(err) != "duplicate" {
+		t.Errorf("second add: %v", err)
+	}
+}

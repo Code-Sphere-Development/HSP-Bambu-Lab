@@ -251,8 +251,9 @@ func TestCameraCapabilityDependsOnReportAndSpec(t *testing.T) {
 	}
 	cloudOnly := sp
 	cloudOnly.Fingerprint, cloudOnly.AccessCode, cloudOnly.Host = "", "", ""
-	if ok, _ := has(cloudOnly, string(ipcamReport("rtsps://h:322/x", ""))); ok {
-		t.Error("camera for a printer without local credentials")
+	// Without local access data the camera is there but says what is missing.
+	if ok, v := has(cloudOnly, string(ipcamReport("rtsps://h:322/x", ""))); !ok || v.avail != pluginsdk.Unavailable || !strings.Contains(v.reason, "Zugangscode") {
+		t.Errorf("camera for a printer without local credentials: %v %+v", ok, v)
 	}
 	en := newPrintState()
 	en.apply(ipcamReport("disable", ""))

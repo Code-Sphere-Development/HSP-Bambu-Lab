@@ -58,7 +58,9 @@ func (h *handler) Stream(_ context.Context, extCapID string) (pluginsdk.StreamSo
 	p.mu.Lock()
 	sp := p.spec
 	rtsp, has := p.st.rtspURL()
-	connected, local := p.connected, p.transport == modeLocal
+	// The video comes from the printer itself; it does not matter whether
+	// the status currently arrives locally or through the cloud.
+	connected := p.connected
 	p.mu.Unlock()
 	if !sp.hasLocal() || !has {
 		return pluginsdk.StreamSource{}, pluginsdk.Errorf("unsupported", "this printer has no camera stream")
@@ -70,7 +72,7 @@ func (h *handler) Stream(_ context.Context, extCapID string) (pluginsdk.StreamSo
 	if !ok {
 		return pluginsdk.StreamSource{}, pluginsdk.Errorf("unsupported", "%s", text(h.locale, "reason_camera_url"))
 	}
-	if !connected || !local {
+	if !connected {
 		return pluginsdk.StreamSource{}, pluginsdk.ErrUnavailable
 	}
 	tp, err := p.ensureTunnel()

@@ -91,7 +91,7 @@ durchsehen.
 Das Plugin stellt die Kamera des Druckers als Live-Video bereit (kein Standbild).
 
 - Voraussetzung: am Drucker ist „LAN Only Liveview“ eingeschaltet (Einstellungen › Netzwerk). Sonst meldet der Drucker `rtsp_url: disable`; die Kamera erscheint dann als nicht verfügbar mit diesem Hinweis.
-- Nur für lokal verbundene Drucker (Adresse, Zugangscode und gespeichertes Zertifikat); bei Cloud-Verbindung ist die Kamera nicht verfügbar.
+- Braucht den lokalen Zugang (Adresse, Zugangscode und gespeichertes Zertifikat); über welchen Weg der Status gerade kommt, ist egal. Bei einem nur über die Cloud eingerichteten Drucker steht an der Kamera, was fehlt.
 - Unterstützt sind die Modelle, die eine RTSPS-Adresse melden (X1, H2, P2S, P2-Reihe). P1 und A1 nutzen ein anderes Protokoll und sind noch nicht unterstützt.
 - Das Plugin öffnet dafür einen Tunnel nur auf `127.0.0.1` (höchstens 4 gleichzeitige Verbindungen), der zum Drucker per TLS mit dem gespeicherten Zertifikats-Fingerabdruck verbindet. Der Zugangscode steckt nur in der internen Stream-Adresse für den Kern und wird nicht geloggt.
 - Eine zweite Kamera (z. B. BirdsEye) erscheint nur dann als Auswahl „Live-Ansicht: Kamera“, wenn der Drucker sie für die Live-Ansicht meldet (`support_liveview_cams`).
@@ -140,6 +140,8 @@ und Befehle über den Cloud-MQTT-Broker. Das braucht weder den Zugangscode noch 
 3. Alternativ **Zugangstoken einfügen**, falls die Anmeldung mit Passwort bei diesem Konto nicht geht (z. B. weil die Bambu-Seite
    Anfragen von Programmen blockiert).
 4. Danach erscheinen die Drucker des Kontos; **Hinzufügen** legt einen Drucker an, der nur über die Cloud erreicht wird.
+5. Lokalen Zugang nachtragen (für Kamera und lokale Verbindung): im Reiter für die Netzwerksuche denselben Drucker wählen und den
+   Zugangscode vom Display eingeben. Gerät, Name und Verlauf bleiben; der Modus wird „automatisch“.
 5. Auf der Übersichtsseite (Verwaltung → Erweiterungen → Plugins → Bambu Lab) zeigt der Abschnitt „Bambu-Cloud“ den Anmeldestand und bietet
    **Abmelden**; die Spalte „Verbindung“ wählt je Drucker **Lokal**, **Cloud** oder **Automatisch**. Ein lokal eingerichteter Drucker
    lässt sich so auf Cloud oder Automatisch umstellen (Adresse, Zugangscode und Zertifikat bleiben gespeichert, man kann zurück). Ein

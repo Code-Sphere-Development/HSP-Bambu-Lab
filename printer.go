@@ -168,8 +168,6 @@ func (p *printer) flush() {
 			avail, reason = pluginsdk.Unavailable, p.reason
 		case peerDown:
 			avail, reason = pluginsdk.Unavailable, text(p.h.locale, "reason_peer_offline")
-		case c.cap.Key == keyCamera && p.transport != modeLocal:
-			avail, reason = pluginsdk.Unavailable, text(p.h.locale, "reason_camera_cloud")
 		case locked && isControl(c.cap.Type):
 			avail, reason = pluginsdk.Unavailable, text(p.h.locale, "reason_locked")
 		case c.state == nil:

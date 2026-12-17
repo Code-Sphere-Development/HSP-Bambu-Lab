@@ -203,15 +203,18 @@ func defs(sp spec, locale string, s *printState) []capDef {
 			return known("option", fmt.Sprint(int(v)))
 		})
 
-	// Camera: only for printers with a local login (the video is fetched from
-	// the printer itself) that report an ipcam.rtsp_url, even "disable".
-	if _, ok := s.rtspURL(); ok && sp.hasLocal() {
+	// Camera: for printers that report an ipcam.rtsp_url, even "disable". The
+	// video is fetched from the printer itself, so without local access data
+	// the capability says what is missing instead of being absent.
+	if _, ok := s.rtspURL(); ok {
 		add(pluginsdk.Capability{ExternalID: id(keyCamera), Key: keyCamera, Name: t("camera"), Type: pluginsdk.TypeCamera},
 			func(s *printState) value {
 				url, ok := s.rtspURL()
 				switch {
 				case !ok:
 					return unknownValue
+				case !sp.hasLocal():
+					return value{avail: pluginsdk.Unavailable, reason: text(locale, "reason_camera_cloud")}
 				case url == "disable":
 					return value{avail: pluginsdk.Unavailable, reason: text(locale, "reason_camera_off")}
 				case !strings.HasPrefix(url, "rtsps://"):
