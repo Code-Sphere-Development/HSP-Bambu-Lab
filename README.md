@@ -33,21 +33,58 @@ siehe „Cloud“ für die Liste:
 | Druckstatus | Sensor mit Klartext | Bereit, Vorbereitung, Druckt, Pausiert, Fertig, Fehlgeschlagen |
 | Druckphase | Sensor mit Klartext | z. B. Nivellierung, Hotend heizt, Filamentwechsel |
 | Fortschritt, Restzeit, aktuelle/gesamte Schicht, Dateiname | Sensoren | Restzeit in Minuten |
-| Düse, Druckbett, Bauraum (je Ist und Ziel; Bauraum nur bei Modellen mit Sensor) | Temperatursensoren | |
+| Düse, Druckbett, Bauraum (je Ist und Ziel; Bauraum nur bei Modellen mit Sensor) | Temperatursensoren | Bauraum aus `chamber_temper` oder, wo der Drucker es dort meldet (z. B. P3C), aus `device.ctc.info.temp` (Istwert in den unteren 16 Bit) |
 | Bauteil-, Zusatz-, Bauraumlüfter, Hotend-Lüfter | Sensoren in % | Hotend-Lüfter als Diagnose |
-| AMS-Fächer und externe Spule | je Fach Material, Restmenge in %, Farbe (`#rrggbb`) | Fächer erscheinen, sobald der Drucker sie meldet; Restmenge unbekannt bei Fremdspulen |
+| AMS-Fächer und externe Spule | je Fach Material, Restmenge in %, Farbe (`#rrggbb`); dazu Restmenge in Gramm (`remain_g`, nur mit gültigem Wert) und Sorte (`tray_sub_brands`, nur wenn nicht leer) | Fächer erscheinen, sobald der Drucker sie meldet; Restmenge unbekannt bei Fremdspulen; die Funktionen für Gramm und Sorte erscheinen, sobald das Fach einmal einen gültigen Wert gemeldet hat |
+| Eingebaute Filamenteinheit (AMS 3P, AMS 3H) | Fächer wie oben | Name „AMS 3P“ statt einer Zahl; der Typ steht in den unteren 4 Bit von `info` der Einheit, ersatzweise im Versionsmodul `n10a`/`n11a` mit Einheiten-ID. Die Schlüssel (`…_<ID>_<Fach>`) bleiben gleich |
 | Aktiver AMS-Slot | Sensor mit Klartext (z. B. „AMS 1 · Slot 2“, Externe Spule, Keiner) | erscheint, sobald der Drucker den aktiven Slot meldet |
 | AMS-Einheit: Feuchte-Index, Temperatur | Sensoren je AMS | Prozent (`humidity_raw`, neuere Firmware), sonst nur der Index 1–5 als Diagnose `ams<N>_humidity_index` ohne Deutung; Temperatur nur bei Wert über 0; nur, wenn die Einheit den Wert meldet |
 | Fehler (HMS) und Störung | Sensor und Binärsensor | Codes als Text (mehrere mit „, “ getrennt), z. B. `0300_0100_0001_0001`; Fehler als Problem markiert und hervorgehoben; Erklärung im Bambu-Lab-Wiki |
 | WLAN-Signal | Sensor, Diagnose | |
+| Geschwindigkeit in Prozent | Sensor (`spd_mag`) | nur, wenn gemeldet |
+| Düsentyp, Düsendurchmesser | Sensoren (`nozzle_type`, `nozzle_diameter`) | wie gemeldet (z. B. „HS01-0.4“), nur wenn gemeldet |
+| Platte im Auftrag | Sensor, Diagnose (`plate_idx`) | `plate_cnt` wird nicht gelesen: seine Bedeutung ist in der Referenz nicht belegt |
+| Firmware | Sensor, Diagnose | `sw_ver` des Moduls `ota` aus `get_version` |
+| Firmware-Update verfügbar | Binärsensor, Diagnose | `upgrade_state.new_version_state`: 1 ja, 2 nein, sonst unbekannt |
+| Tür | Binärsensor (an = offen) | Bit `0x00800000` von `stat`; nur H2-Reihe, P3C/H3C, P2S und X2D (ha-bambulab: Türsensor) und nur, wenn das Modell bekannt ist |
+| Überwachung: Spaghetti-Erkennung, Erste-Schicht-Prüfung, Druckplatten-Marker, Drucküberwachung | Binärsensoren, Diagnose, nur lesend | Schalter im Objekt `xcam` |
+| Arbeitslicht | Binärsensor, Diagnose, nur lesend | Knoten `work_light`; „an“ nur bei Modus `on` (der Modus `flashing` zählt als aus). ha-bambulab kennt kein Kommando dafür |
+| USB-Speicher frei | Sensor in GiB, Diagnose | `device.cam.tl_external_free_kb`, nur wenn `device.storage` ein USB-Gerät auflistet |
+| Hotend 1 … n (Hotend-Rack / Werkzeugwechsler: H2C, H3C, P3C) | je Hotend ein Text („HS01 0,4 mm“, „leer“, mit „(aktiv)“ beim eingesetzten) und als Diagnose der Verschleiß (`wear`, ohne Einheit) | aus `device.nozzle.info`; Rack-Slots haben die IDs ab 16. Aktiv: H2C laut `tar_id`, Werkzeugwechsler an der Meldung mit `addr_id` und Live-ID unter 16 |
 | Kammerlicht | Schalter | |
 | Pausieren, Fortsetzen, **Stopp** | Tasten | Stopp bricht den Druck unwiderruflich ab; der Name enthält den Hinweis, vorher zu bestätigen |
 | Druckgeschwindigkeit | Auswahl | Leise, Standard, Sport, Ludicrous |
 | Kamera | Kamera (Live-Video) | siehe Abschnitt Kamera |
 | Live-Ansicht: Kamera | Auswahl | nur, wenn der Drucker mehr als eine Kamera für die Live-Ansicht meldet (Hauptkamera, BirdsEye-Kamera) |
 
+Neue Funktionen erscheinen nur, wenn der Drucker das jeweilige Feld meldet. Bestehende Schlüssel und Werte ändern sich nicht; nur Anzeigenamen
+können sich ändern (z. B. „AMS 3P, Fach 1“ statt „AMS 34, Fach 1“).
+
 Namen folgen der Systemsprache (de/en). Die Geräte-ID hängt nur an der Seriennummer: Umbenennen oder eine neue IP ändern nichts an Verlauf
 und Raumzuordnung.
+
+## Modell und Firmware
+
+Nach dem Verbinden fragt das Plugin (lokal wie über die Cloud) mit `get_version` die Module ab. Kennt der Drucker noch kein Modell (nicht
+gefunden oder nur der Platzhalter „Bambu-Lab-Drucker“), wird es aus dem Produktnamen des Moduls `ota` übernommen („Bambu Lab P3C“ → P3C),
+dauerhaft in `printers.json` gespeichert und das Gerät neu gemeldet. Ein bereits bekanntes Modell wird nie ersetzt. Das Plugin kennt die
+Produktnamen A1, A1 mini, A2L, P1P, P1S, P2S, P3C, H2C, H3C, H2D, H2D Pro, H2S und X2D (wie ha-bambulab); alles andere bleibt unbekannt.
+
+## Diagnose
+
+Auf der Übersichtsseite hat jeder Drucker eine Taste **Diagnose**. Sie öffnet ein Fenster mit dem zusammengeführten Meldungsobjekt `print`,
+den Filamenteinheiten (`ams`) und der letzten `get_version`-Antwort als JSON, zum Prüfen und für Fehlerberichte; **Alles markieren** wählt den
+ganzen Text aus (die Zwischenablage-Schnittstelle steht im abgeschotteten Rahmen nicht zur Verfügung, kopiert wird mit Strg+C). Hinter der
+Taste steckt die Administratoraktion `raw` (Nutzlast `{"serial": "…"}`).
+
+Private Werte werden vorher durch `**REDACTED**` ersetzt: Texte unter Schlüsseln, deren Name `url`, `sn`, `serial`, `tutk`, `uuid`, `uid`,
+`token`, `code`, `password`, `ip`, `ssid`, `mac`, `user`, `file`, `subtask_name`, `path` oder `oss` enthält, Texte und Zahlen unter
+`task_id`, `subtask_id`, `project_id`, `profile_id`, `design_id`, `model_id` und `job_id`, Zahlen unter `ip`/`…_ip`/`uid`, jeder Text mit
+`://` und jeder Text, der Seriennummer, Zugangscode oder Adresse des Druckers enthält. Es werden nur Blattwerte ersetzt, Objekte wie `ipcam`
+bleiben sichtbar. Unverändert bleiben die Werte `0`, `N/A`, `enable`, `disable` und leere Texte (so ist erkennbar, ob die Kamera-Adresse
+`disable` ist); `gcode_state` und ähnliche Schlüssel mit „gcode“ zählen nicht als `code`. Die Antwort ist auf 256 KiB begrenzt: bei
+größeren Berichten fehlen die größten Einträge von `print`, `omitted` nennt sie. Wer das Ergebnis weitergibt, sollte es trotzdem kurz
+durchsehen.
 
 ## Kamera
 
@@ -182,9 +219,11 @@ gebaut; Code wurde nicht übernommen.
 ## Ablauf
 
 - Nach dem Verbinden fordert das Plugin den vollen Status an (`pushall`) und danach alle `refresh_minutes` Minuten wieder. Dazwischen schickt
-  der Drucker Änderungen selbst; die Serien P1 und A1 senden nur Teilmeldungen, die das Plugin zusammenführt.
+  der Drucker Änderungen selbst; die Serien P1 und A1 senden nur Teilmeldungen, die das Plugin zusammenführt (verschachtelte Objekte wie `device`, `xcam` oder
+  `upgrade_state` Feld für Feld, Listen und einzelne Werte werden ersetzt; die Hotends und die AMS-Fächer werden gesondert gesammelt).
 - Nach einem Befehl wird der Status sofort und nach 2 Sekunden noch einmal angefordert.
-- Bei Cloud-Verbindungen kommt zum ersten `pushall` noch `get_version`; der volle Status wird höchstens alle 2 Minuten angefordert.
+- Mit dem ersten `pushall` sendet das Plugin auf jeder Verbindung (lokal und Cloud) auch `get_version`; über die Cloud wird der volle Status
+  höchstens alle 2 Minuten angefordert.
 - Bricht die Verbindung ab, versucht das Plugin es mit wachsendem Abstand (2 s bis 2 min) erneut; die Funktionen sind dann „nicht
   erreichbar“. Nach mehreren vergeblichen Versuchen sucht es den Drucker per Seriennummer im Netz und übernimmt eine neue IP-Adresse.
 - Beim Beenden wird die Verbindung sauber geschlossen.
@@ -199,6 +238,8 @@ Port 8883. Die Cloud braucht nur ausgehendes HTTPS (443) und MQTT über TLS (888
 
 - Cloud: inoffizielle Schnittstelle, nicht gegen die echte Cloud geprüft, kein LAN-Only, keine Signierung der Befehle. Keine Kamera über die Cloud, kein Druckstart, keine Temperatur- oder Lüftersteuerung, kein Dateizugriff.
 - Fehler erscheinen als Code (HMS), nicht als erklärender Text; es gibt keine eingebaute Codeliste.
+- Nicht gelesen werden: Feuchte und Temperatur der eingebauten Filamenteinheit (der P3C meldet sie unter `zone_info`, nicht je Einheit),
+  die Einheit des `wear`-Werts der Hotends, `plate_cnt`, die Belegung des internen Speichers (`device.storage` hat keine belegte Einheit).
 - Der Drucker erlaubt nur wenige gleichzeitige Verbindungen; neben dem Plugin sollten nicht mehrere weitere Programme verbunden sein.
 - Höchstens 32 Drucker.
 
