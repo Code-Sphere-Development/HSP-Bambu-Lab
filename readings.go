@@ -279,6 +279,9 @@ func (s *printState) hotendText(locale string, slot int) (string, bool) {
 		}
 		parts = append(parts, ds+" mm")
 	}
+	if tool := s.toolProduct(slot); tool != "" {
+		parts = append([]string{tool}, parts...)
+	}
 	out := strings.Join(parts, " ")
 	if out == "" {
 		return "", false
@@ -294,3 +297,25 @@ func (s *printState) hotendWear(slot int) (float64, bool) {
 }
 
 func hotendNumber(slot int) int { return slot - rackFirstSlot + 1 }
+
+// toolProduct names a rack slot that holds a tool other than a hotend
+// ("CraftTool"), "" for hotends. The firmware lists such a tool as version
+// module "pcm<n>" (hotends are "he<n>") with the product name "CraftTool (6)";
+// n counts the slots from 0.
+func (s *printState) toolProduct(slot int) string {
+	want := "pcm" + strconv.Itoa(slot-rackFirstSlot)
+	for _, m := range s.modules() {
+		if name, _ := m["name"].(string); name != want {
+			continue
+		}
+		p, _ := m["product_name"].(string)
+		if i := strings.Index(p, "("); i >= 0 {
+			p = p[:i]
+		}
+		if p = strings.TrimSpace(p); p != "" && len(p) <= 40 {
+			return p
+		}
+		return ""
+	}
+	return ""
+}

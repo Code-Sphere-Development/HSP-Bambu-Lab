@@ -558,3 +558,32 @@ func TestUnknownModelStaysUnknown(t *testing.T) {
 		t.Errorf("model %q", d.Model)
 	}
 }
+
+// A rack slot holding a tool that is no hotend (version module "pcm<n>") is
+// named by its product, the key stays hotend_<n>.
+func TestRackToolIsNamedByProduct(t *testing.T) {
+	s := newPrintState()
+	if !s.applyVersion([]byte(`{"info":{"command":"get_version","module":[
+		{"name":"ota","product_name":"Bambu Lab P3C","sw_ver":"01.00.00.00"},
+		{"name":"he0","product_name":"Hotend (1)"},
+		{"name":"pcm1","product_name":"CraftTool (2)"}]}}`)) {
+		t.Fatal("version not applied")
+	}
+	if !s.apply([]byte(`{"print":{"command":"push_status","device":{"nozzle":{"exist":196608,"tar_id":16,"info":[
+		{"addr_id":0,"id":16,"type":"HS01","diameter":0.4,"wear":0},
+		{"addr_id":1,"id":17,"type":"CP99","diameter":0,"wear":0}]}}}}`)) {
+		t.Fatal("report not applied")
+	}
+	idx := indexDefs(t, defs(localSpec("P3C"), "de", s))
+	h, ok := idx["hotend_1"]
+	if !ok || h.cap.Name != "Hotend 1" || h.state(s).reported["value"] != "HS01 0,4 mm" {
+		t.Fatalf("hotend_1: %+v", h.cap)
+	}
+	c, ok := idx["hotend_2"]
+	if !ok || c.cap.Name != "Werkzeug 2" || c.state(s).reported["value"] != "CraftTool CP99" {
+		t.Fatalf("hotend_2: %+v %v", c.cap, c.state(s).reported)
+	}
+	if w := idx["hotend_wear_2"]; w.cap.Name != "Werkzeug 2: Verschleiß" {
+		t.Fatalf("hotend_wear_2: %q", w.cap.Name)
+	}
+}

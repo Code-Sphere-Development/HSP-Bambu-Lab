@@ -112,8 +112,13 @@ func extraDefs(sp spec, locale string, s *printState) []capDef {
 	for _, slot := range s.rackSlots() {
 		slot := slot
 		n := hotendNumber(slot)
+		// The keys stay hotend_<n>; only the name says what sits in the slot.
+		nameKey, wearKey := "hotend", "hotend_wear"
+		if s.toolProduct(slot) != "" {
+			nameKey, wearKey = "tool", "tool_wear"
+		}
 		if _, ok := s.hotendText(locale, slot); ok {
-			add(sensorCap(id(fmt.Sprintf("hotend_%d", n)), fmt.Sprintf("hotend_%d", n), textf(locale, "hotend", n), "", "", false), func(s *printState) value {
+			add(sensorCap(id(fmt.Sprintf("hotend_%d", n)), fmt.Sprintf("hotend_%d", n), textf(locale, nameKey, n), "", "", false), func(s *printState) value {
 				v, ok := s.hotendText(locale, slot)
 				if !ok {
 					return unknownValue
@@ -122,7 +127,7 @@ func extraDefs(sp spec, locale string, s *printState) []capDef {
 			})
 		}
 		if _, ok := s.hotendWear(slot); ok {
-			add(sensorCap(id(fmt.Sprintf("hotend_wear_%d", n)), fmt.Sprintf("hotend_wear_%d", n), textf(locale, "hotend_wear", n), "", "", true), func(s *printState) value {
+			add(sensorCap(id(fmt.Sprintf("hotend_wear_%d", n)), fmt.Sprintf("hotend_wear_%d", n), textf(locale, wearKey, n), "", "", true), func(s *printState) value {
 				v, ok := s.hotendWear(slot)
 				if !ok {
 					return unknownValue

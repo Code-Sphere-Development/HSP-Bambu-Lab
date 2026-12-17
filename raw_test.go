@@ -140,3 +140,25 @@ func TestRedactorWalk(t *testing.T) {
 		t.Error("input modified")
 	}
 }
+
+// Harmless values stay readable although their key looks private.
+func TestRedactorKeepsHarmlessValues(t *testing.T) {
+	r := newRedactor()
+	got := r.walk(map[string]any{
+		"gcode_file_prepare_percent": "100",
+		"gcode_file":                 "/data/x.gcode",
+		"ipcam":                      map[string]any{"ipcam_dev": "1", "ipcam_record": "enable", "rtsp_url": "rtsps://192.0.2.1:322/streaming/live/1"},
+		"net":                        map[string]any{"info": []any{map[string]any{"ip": float64(1594493450), "mac": "AABBCCDDEEFF"}}},
+	}, "").(map[string]any)
+	if got["gcode_file_prepare_percent"] != "100" || got["gcode_file"] != redacted {
+		t.Errorf("gcode fields: %v", got)
+	}
+	cam := got["ipcam"].(map[string]any)
+	if cam["ipcam_dev"] != "1" || cam["ipcam_record"] != "enable" || cam["rtsp_url"] != redacted {
+		t.Errorf("ipcam: %v", cam)
+	}
+	n := got["net"].(map[string]any)["info"].([]any)[0].(map[string]any)
+	if n["ip"] != redacted || n["mac"] != redacted {
+		t.Errorf("net: %v", n)
+	}
+}

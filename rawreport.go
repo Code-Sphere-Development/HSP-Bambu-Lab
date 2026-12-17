@@ -64,13 +64,17 @@ func (r *redactor) privateText(key, v string) bool {
 		return false
 	}
 	k := plainKey(key)
+	if strings.HasSuffix(k, "_percent") {
+		return false // gcode_file_prepare_percent is a number as text
+	}
 	return hasAny(k, redactKeys) || hasAny(k, redactIDKeys)
 }
 
 // plainKey lower-cases a key and keeps "gcode" (as in gcode_state) from
 // matching "code".
 func plainKey(key string) string {
-	return strings.ReplaceAll(strings.ToLower(key), "gcode", "gc")
+	// "ipcam" (as in ipcam_dev, ipcam_record) is the camera, not an address.
+	return strings.NewReplacer("gcode", "gc", "ipcam", "cam").Replace(strings.ToLower(key))
 }
 
 // privateNumber: numeric addresses ("ip": 1594493450) and job IDs.
