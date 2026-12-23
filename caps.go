@@ -20,6 +20,12 @@ type value struct {
 
 var unknownValue = value{avail: pluginsdk.Unknown}
 
+// with adds a further key to the reported state.
+func (v value) with(key string, x any) value {
+	v.reported[key] = x
+	return v
+}
+
 func known(key string, v any) value {
 	return value{avail: pluginsdk.Available, reported: map[string]any{key: v}}
 }
@@ -182,6 +188,17 @@ func defs(sp spec, locale string, s *printState) []capDef {
 				return unknownValue
 			}
 			return known("on", bad)
+		})
+
+	out = append(out, hmsDefs(sp, locale, s)...)
+
+	add(pluginsdk.Capability{ExternalID: id("print_event"), Key: "print_event", Name: t("print_event"), Type: pluginsdk.TypeEvent,
+		Attributes: map[string]any{"value_labels": labels(locale, "event_")}},
+		func(s *printState) value {
+			if s.ev.seq == 0 {
+				return unknownValue
+			}
+			return known("event", s.ev.name).with("seq", float64(s.ev.seq))
 		})
 
 	add(pluginsdk.Capability{ExternalID: id("light"), Key: "light", Name: t("light"), Type: pluginsdk.TypeSwitch, DisplayHint: "light", ConfirmsState: true},

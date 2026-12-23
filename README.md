@@ -204,7 +204,7 @@ Benutzername oder Passwort“/„nicht autorisiert“); das Verhalten bei der Au
 
 Die Abläufe (Anmeldung, Bestätigungscode, 2FA, Geräteliste, Broker) sind nach dem öffentlichen Quelltext von
 [greghesp/ha-bambulab](https://github.com/greghesp/ha-bambulab) (MIT, `pybambu/bambu_cloud.py`, `bambu_client.py`, `const.py`) in Go neu
-gebaut; Code wurde nicht übernommen.
+gebaut; Code wurde nicht übernommen. Eine Ausnahme sind Daten: die Klartexte der HMS-Codes (`hms_error_text/hms_de.json.gz` und `hms_en.json.gz`) stammen unverändert aus `pybambu/hms_error_text` (MIT, Lizenztext in `hms_error_text/LICENSE`) und werden nur für die Systemsprache und erst bei Bedarf geladen.
 
 ## Sicherheit
 
@@ -240,7 +240,7 @@ Port 8883. Die Cloud braucht nur ausgehendes HTTPS (443) und MQTT über TLS (888
 ## Grenzen
 
 - Cloud: inoffizielle Schnittstelle, nicht gegen die echte Cloud geprüft, kein LAN-Only, keine Signierung der Befehle. Kein Kamerabild über die Cloud selbst (die Kamera nutzt den lokalen Zugang, der für Cloud-Drucker automatisch eingerichtet wird), kein Druckstart, keine Temperatur- oder Lüftersteuerung, kein Dateizugriff.
-- Fehler erscheinen als Code (HMS), nicht als erklärender Text; es gibt keine eingebaute Codeliste.
+- HMS-Meldungen und Druckfehler erscheinen mit Code und (soweit bekannt) Klartext in Deutsch oder Englisch (Systemsprache); der Text der Meldung mit dem höchsten Schweregrad steht in `hms_text`, weitere Meldungen nur als Code im Feld „Fehler (HMS)“. Unbekannte Codes erscheinen ohne Text.
 - Nicht gelesen werden: die Einheit des `wear`-Werts der Hotends, `plate_cnt`, die Belegung des internen Speichers (`device.storage` hat keine belegte Einheit).
 - Der Drucker erlaubt nur wenige gleichzeitige Verbindungen; neben dem Plugin sollten nicht mehrere weitere Programme verbunden sein.
 - Höchstens 32 Drucker.

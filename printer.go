@@ -476,6 +476,7 @@ func (p *printer) run(ctx context.Context) {
 		attempt = 0
 		p.mu.Lock()
 		p.conn, p.connected, p.reason, p.transport, p.peerDown = c, true, "", via, false
+		p.st.resync()
 		p.mu.Unlock()
 		p.recovered()
 		p.flush()

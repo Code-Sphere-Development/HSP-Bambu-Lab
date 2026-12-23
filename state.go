@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"math"
 	"slices"
 	"sort"
@@ -38,6 +37,8 @@ type printState struct {
 	version  map[string]any
 	firmware string
 	product  string
+
+	ev eventTracker // print events (events.go)
 }
 
 type amsUnit struct {
@@ -92,6 +93,7 @@ func (s *printState) apply(payload []byte) bool {
 	if c, _ := msg.Print["command"].(string); c != "push_status" {
 		return false
 	}
+	defer s.trackEvents()
 	for k, v := range msg.Print {
 		switch k {
 		case "ams":
@@ -455,22 +457,13 @@ func (s *printState) errors() []string {
 	}
 	if list, ok := s.print["hms"].([]any); ok {
 		for _, e := range list {
-			m, ok := e.(map[string]any)
-			if !ok {
-				continue
+			if attr, code, ok := hmsPair(e); ok {
+				add(hmsCode(attr, code))
 			}
-			attr, ok1 := toFloat(m["attr"])
-			code, ok2 := toFloat(m["code"])
-			if !ok1 || !ok2 || attr < 0 || code < 0 || attr > math.MaxUint32 || code > math.MaxUint32 {
-				continue
-			}
-			a, c := uint32(attr), uint32(code)
-			add(fmt.Sprintf("%04X_%04X_%04X_%04X", a>>16, a&0xffff, c>>16, c&0xffff))
 		}
 	}
-	if pe, ok := s.num("print_error"); ok && pe > 0 && pe <= math.MaxUint32 {
-		e := uint32(pe)
-		add(fmt.Sprintf("%04X_%04X", e>>16, e&0xffff))
+	if c, ok := s.printErrorCode(); ok {
+		add(c)
 	}
 	sort.Strings(out)
 	return out
