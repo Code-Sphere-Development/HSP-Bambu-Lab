@@ -113,6 +113,7 @@ func (l pahoLinker) dial(ctx context.Context, s spec, cb callbacks) (conn, strin
 		seenFP    string
 		mismatch  bool
 		untrusted bool
+		wrong     bool
 	)
 	note := func(fp string) {
 		mu.Lock()
@@ -128,14 +129,15 @@ func (l pahoLinker) dial(ctx context.Context, s spec, cb callbacks) (conn, strin
 		if roots == nil {
 			roots = bambuRoots()
 		}
-		tlsCfg = caConfig(roots, note)
+		tlsCfg = caConfig(roots, s.Serial, note)
 		// The MQTT client does not hand the verification error through.
 		verify := tlsCfg.VerifyPeerCertificate
 		tlsCfg.VerifyPeerCertificate = func(raw [][]byte, chains [][]*x509.Certificate) error {
 			err := verify(raw, chains)
-			if errors.Is(err, errUntrusted) {
+			if errors.Is(err, errUntrusted) || errors.Is(err, errWrongPrinter) {
 				mu.Lock()
 				untrusted = true
+				wrong = wrong || errors.Is(err, errWrongPrinter)
 				mu.Unlock()
 			}
 			return err
@@ -151,6 +153,8 @@ func (l pahoLinker) dial(ctx context.Context, s spec, cb callbacks) (conn, strin
 		switch {
 		case bad || errors.Is(err, errPin):
 			return errPin
+		case func() bool { mu.Lock(); defer mu.Unlock(); return wrong }() || errors.Is(err, errWrongPrinter):
+			return errWrongPrinter
 		case func() bool { mu.Lock(); defer mu.Unlock(); return untrusted }() || errors.Is(err, errUntrusted):
 			return errUntrusted
 		case errors.Is(err, packets.ErrorRefusedBadUsernameOrPassword) || errors.Is(err, packets.ErrorRefusedNotAuthorised):
@@ -257,7 +261,7 @@ func errClass(err error) string {
 		return "auth"
 	case errors.Is(err, errPin):
 		return "pin"
-	case errors.Is(err, errUntrusted):
+	case errors.Is(err, errUntrusted), errors.Is(err, errWrongPrinter):
 		return "untrusted"
 	case errors.Is(err, errSubscribe):
 		return "subscribe"
