@@ -53,7 +53,24 @@ type amsUnit struct {
 	// model is the built-in unit type of the printer (AMS 3P ...) taken from
 	// the low nibble of the unit's "info", "" for all other units.
 	model string
+
+	// zones are the drying zones of newer units (AMS 3P, 3H ...), by zone_id.
+	// A report may name only some zones and only some of their fields, so
+	// every field is taken on its own and a zone is never dropped.
+	zones map[int]*amsZone
 }
+
+// amsZone is one entry of an AMS unit's zone_info (ha-bambulab models.py,
+// AMSInstance.zones): humidity_raw is the relative humidity in percent, temp
+// is in °C and dry_time the remaining drying time in minutes; all three
+// arrive as numbers or numeric strings.
+type amsZone struct {
+	humidity, temp, dryTime          float64
+	hasHumidity, hasTemp, hasDryTime bool
+}
+
+// maxZones bounds the zone ids (0..maxZones-1) taken per unit.
+const maxZones = 8
 
 func newPrintState() *printState {
 	return &printState{print: map[string]any{}, units: map[string]*amsUnit{}, trayHas: map[string]bool{}, hot: map[int]map[string]any{}, mounted: -1}
@@ -285,6 +302,7 @@ func (s *printState) mergeAMS(m map[string]any) {
 		if f, ok := toFloat(um["temp"]); ok {
 			u.temp, u.hasTemp = f, f > 0
 		}
+		u.mergeZones(um["zone_info"])
 		trays, _ := um["tray"].([]any)
 		for _, te := range trays {
 			tm, ok := te.(map[string]any)
@@ -321,6 +339,50 @@ func (s *printState) mergeAMS(m map[string]any) {
 			}
 		}
 	}
+}
+
+// mergeZones takes the zone_info list of one unit report. The list is a
+// partial report: zones and fields that are absent keep their last value.
+func (u *amsUnit) mergeZones(v any) {
+	list, _ := v.([]any)
+	for _, e := range list {
+		zm, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		f, ok := toFloat(zm["zone_id"])
+		if !ok || f < 0 || f >= maxZones || f != math.Trunc(f) {
+			continue
+		}
+		id := int(f)
+		z := u.zones[id]
+		if z == nil {
+			z = &amsZone{}
+			if u.zones == nil {
+				u.zones = map[int]*amsZone{}
+			}
+			u.zones[id] = z
+		}
+		if f, ok := toFloat(zm["humidity_raw"]); ok && f >= 0 && f <= 100 {
+			z.humidity, z.hasHumidity = f, true
+		}
+		if f, ok := toFloat(zm["temp"]); ok && f > 0 && f <= 100 {
+			z.temp, z.hasTemp = f, true
+		}
+		if f, ok := toFloat(zm["dry_time"]); ok && f >= 0 {
+			z.dryTime, z.hasDryTime = f, true
+		}
+	}
+}
+
+// zoneIDs lists the unit's zones in ascending order.
+func (u *amsUnit) zoneIDs() []int {
+	ids := make([]int, 0, len(u.zones))
+	for id := range u.zones {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	return ids
 }
 
 // num reads a number that may be a JSON number or a numeric string.

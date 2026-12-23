@@ -348,6 +348,51 @@ func unitDefs(serial, locale, uid string, u *amsUnit, model string) []capDef {
 			return known("value", round1(u.temp))
 		}})
 	}
+	out = append(out, zoneDefs(serial, locale, uid, u, label)...)
+	return out
+}
+
+// zoneDefs are the sensors of the drying zones of one unit: humidity in
+// percent, temperature and the remaining drying time, each present once the
+// zone reported it. A zone is named by its id plus one, like the zone numbers
+// shown for the unit.
+func zoneDefs(serial, locale, uid string, u *amsUnit, label string) []capDef {
+	var out []capDef
+	for _, zid := range u.zoneIDs() {
+		z, zid := u.zones[zid], zid
+		zl := label + " " + textf(locale, "ams_zone", zid+1) + ": "
+		base := fmt.Sprintf("%s/ams%s/zone%d", serial, uid, zid)
+		key := fmt.Sprintf("ams%s_zone%d_", uid, zid)
+		read := func(pick func(*amsZone) (float64, bool), conv func(float64) float64) func(*printState) value {
+			return func(s *printState) value {
+				u := s.units[uid]
+				if u == nil {
+					return unknownValue
+				}
+				z := u.zones[zid]
+				if z == nil {
+					return unknownValue
+				}
+				v, ok := pick(z)
+				if !ok {
+					return unknownValue
+				}
+				return known("value", conv(v))
+			}
+		}
+		if z.hasHumidity {
+			out = append(out, capDef{sensorCap(base+"/humidity", key+"humidity", zl+text(locale, "ams_humidity"), "%", "humidity", false),
+				read(func(z *amsZone) (float64, bool) { return z.humidity, z.hasHumidity }, math.Round)})
+		}
+		if z.hasTemp {
+			out = append(out, capDef{sensorCap(base+"/temperature", key+"temperature", zl+text(locale, "ams_temperature"), "°C", "temperature", false),
+				read(func(z *amsZone) (float64, bool) { return z.temp, z.hasTemp }, round1)})
+		}
+		if z.hasDryTime {
+			out = append(out, capDef{sensorCap(base+"/dry_time", key+"dry_time", zl+text(locale, "ams_dry_time"), "min", "", true),
+				read(func(z *amsZone) (float64, bool) { return z.dryTime, z.hasDryTime }, math.Round)})
+		}
+	}
 	return out
 }
 

@@ -241,8 +241,7 @@ Port 8883. Die Cloud braucht nur ausgehendes HTTPS (443) und MQTT über TLS (888
 
 - Cloud: inoffizielle Schnittstelle, nicht gegen die echte Cloud geprüft, kein LAN-Only, keine Signierung der Befehle. Kein Kamerabild über die Cloud selbst (die Kamera nutzt den lokalen Zugang, der für Cloud-Drucker automatisch eingerichtet wird), kein Druckstart, keine Temperatur- oder Lüftersteuerung, kein Dateizugriff.
 - Fehler erscheinen als Code (HMS), nicht als erklärender Text; es gibt keine eingebaute Codeliste.
-- Nicht gelesen werden: Feuchte und Temperatur der eingebauten Filamenteinheit (der P3C meldet sie unter `zone_info`, nicht je Einheit),
-  die Einheit des `wear`-Werts der Hotends, `plate_cnt`, die Belegung des internen Speichers (`device.storage` hat keine belegte Einheit).
+- Nicht gelesen werden: die Einheit des `wear`-Werts der Hotends, `plate_cnt`, die Belegung des internen Speichers (`device.storage` hat keine belegte Einheit).
 - Der Drucker erlaubt nur wenige gleichzeitige Verbindungen; neben dem Plugin sollten nicht mehrere weitere Programme verbunden sein.
 - Höchstens 32 Drucker.
 
