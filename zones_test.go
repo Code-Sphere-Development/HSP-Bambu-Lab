@@ -52,3 +52,20 @@ func TestAMSZonesInFixture(t *testing.T) {
 		}
 	}
 }
+
+// The state capability marks the device as a printer; no other capability does.
+func TestDeviceTypeOnStateCapability(t *testing.T) {
+	d := defs(testSpec(), "en", loaded(t, "p3c"))
+	n := 0
+	for _, c := range d {
+		if c.cap.Attributes["device_type"] != nil {
+			n++
+			if c.cap.Key != "state" || c.cap.Attributes["device_type"] != "printer" {
+				t.Errorf("device_type on %s: %v", c.cap.Key, c.cap.Attributes["device_type"])
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d capabilities carry device_type", n)
+	}
+}

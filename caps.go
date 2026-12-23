@@ -79,7 +79,9 @@ func defs(sp spec, locale string, s *printState) []capDef {
 	add(pluginsdk.Capability{ExternalID: id("online"), Key: "online", Name: t("online"), Type: pluginsdk.TypeBinarySensor, DisplayHint: "connectivity"}, nil)
 
 	stateCap := sensorCap(id("state"), "state", t("state"), "", "", false)
-	stateCap.Attributes = map[string]any{"value_labels": labels(locale, "gcode_")}
+	// device_type tells the platform this is a printer; without it the type
+	// would follow the work light.
+	stateCap.Attributes = map[string]any{"value_labels": labels(locale, "gcode_"), "device_type": "printer"}
 	add(stateCap, func(s *printState) value {
 		v, ok := s.str("gcode_state")
 		if !ok || v == "" {
