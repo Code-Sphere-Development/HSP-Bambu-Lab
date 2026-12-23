@@ -242,6 +242,16 @@ func defs(sp spec, locale string, s *printState) []capDef {
 				return value{avail: pluginsdk.Available}
 			})
 	}
+	if jpegCamera(sp, s) {
+		// P1/A1: still images over TCP port 6000 (jpegcam.go), shown as video.
+		add(pluginsdk.Capability{ExternalID: id(keyCamera), Key: keyCamera, Name: t("camera"), Type: pluginsdk.TypeCamera},
+			func(s *printState) value {
+				if !sp.hasLocal() {
+					return value{avail: pluginsdk.Unavailable, reason: text(locale, "reason_camera_cloud")}
+				}
+				return value{avail: pluginsdk.Available}
+			})
+	}
 	if cams := s.liveviewCams(); len(cams) > 1 {
 		opts := make([]string, len(cams))
 		lbl := map[string]string{}

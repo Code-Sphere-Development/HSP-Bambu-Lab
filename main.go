@@ -146,10 +146,16 @@ func (h *handler) saveStore() error {
 	return store{h.dataDir}.save(specs)
 }
 
-// Snapshot: the camera has live video only (Stream); there is no still image.
-func (h *handler) Snapshot(_ context.Context, extCapID string) ([]byte, string, error) {
-	if _, key, ok := strings.Cut(extCapID, "/"); ok && key == keyCamera {
-		return nil, "", pluginsdk.Errorf("snapshot_unavailable", "the printer camera offers live video only")
+// Snapshot: printers with RTSP have live video only (Stream); the P1 and A1
+// series deliver still images, the latest one is returned.
+func (h *handler) Snapshot(ctx context.Context, extCapID string) ([]byte, string, error) {
+	if serial, key, ok := strings.Cut(extCapID, "/"); ok && key == keyCamera {
+		p := h.get(serial)
+		if p == nil {
+			return nil, "", pluginsdk.Errorf("snapshot_unavailable", "the printer camera offers live video only")
+		}
+		img, err := p.snapshotJPEG(ctx)
+		return img, "image/jpeg", err
 	}
 	return nil, "", pluginsdk.Errorf("unsupported", "the Bambu Lab plugin has no snapshots")
 }

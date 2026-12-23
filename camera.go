@@ -58,10 +58,22 @@ func (h *handler) Stream(_ context.Context, extCapID string) (pluginsdk.StreamSo
 	p.mu.Lock()
 	sp := p.spec
 	rtsp, has := p.st.rtspURL()
+	jpeg := jpegCamera(sp, p.st)
 	// The video comes from the printer itself; it does not matter whether
 	// the status currently arrives locally or through the cloud.
 	connected := p.connected
 	p.mu.Unlock()
+	if jpeg && sp.hasLocal() {
+		if !connected {
+			return pluginsdk.StreamSource{}, pluginsdk.ErrUnavailable
+		}
+		cam, err := p.ensureJPEGCam()
+		if err != nil {
+			return pluginsdk.StreamSource{}, pluginsdk.Errorf("stream_failed", "the camera service could not be opened")
+		}
+		u := url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(cam.port)), Path: cam.path()}
+		return pluginsdk.StreamSource{URL: u.String(), Kind: pluginsdk.StreamMJPEG}, nil
+	}
 	if !sp.hasLocal() || !has {
 		return pluginsdk.StreamSource{}, pluginsdk.Errorf("unsupported", "this printer has no camera stream")
 	}
@@ -103,12 +115,62 @@ func (p *printer) ensureTunnel() (int, error) {
 
 func (p *printer) closeTunnel() {
 	p.mu.Lock()
-	t := p.tun
-	p.tun = nil
+	t, j := p.tun, p.jcam
+	p.tun, p.jcam = nil, nil
 	p.mu.Unlock()
 	if t != nil {
 		t.close()
 	}
+	if j != nil {
+		j.close()
+	}
+}
+
+// ensureJPEGCam returns the printer's MJPEG service (jpegcam.go), starting it
+// first if needed. It lives like the tunnel.
+func (p *printer) ensureJPEGCam() (*jpegCam, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.jcam != nil && !p.jcam.done() {
+		return p.jcam, nil
+	}
+	j, err := startJPEGCam(p.h.ctx, p.jpegTarget)
+	if err != nil {
+		return nil, err
+	}
+	p.jcam = j
+	return j, nil
+}
+
+// jpegTarget gives address, pinned fingerprint and access code for the next
+// connection to the camera service, read fresh each time.
+func (p *printer) jpegTarget() (addr, pin, code string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.spec.hasLocal() {
+		return "", "", "", fmt.Errorf("no camera address")
+	}
+	return net.JoinHostPort(p.spec.Host, jpegPort), p.spec.Fingerprint, p.spec.AccessCode, nil
+}
+
+// snapshotJPEG returns the latest still image of a printer whose camera is
+// the still image service.
+func (p *printer) snapshotJPEG(ctx context.Context) ([]byte, error) {
+	p.mu.Lock()
+	ok := jpegCamera(p.spec, p.st) && p.spec.hasLocal() && p.connected
+	p.mu.Unlock()
+	if !ok {
+		return nil, pluginsdk.Errorf("snapshot_unavailable", "the printer camera offers live video only")
+	}
+	cam, err := p.ensureJPEGCam()
+	if err != nil {
+		return nil, pluginsdk.Errorf("snapshot_unavailable", "the camera service could not be opened")
+	}
+	img, err := cam.snapshot(ctx)
+	if err != nil {
+		return nil, pluginsdk.Errorf("snapshot_unavailable", "no camera image received")
+	}
+	return img, nil
 }
 
 // dialTarget gives address and pinned fingerprint for the next connection,

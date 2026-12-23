@@ -48,7 +48,8 @@ type printer struct {
 	transport string            // modeLocal or modeCloud while connected
 	peerDown  bool              // cloud only: the cloud says the printer itself is offline
 
-	tun *tunnel // camera tunnel, opened by the first Stream (camera.go)
+	tun  *tunnel  // camera tunnel, opened by the first Stream (camera.go)
+	jcam *jpegCam // MJPEG service of P1/A1 printers (jpegcam.go)
 
 	// Automatic local setup of a cloud printer (autolocal.go).
 	auto autoState

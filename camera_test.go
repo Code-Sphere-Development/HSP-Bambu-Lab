@@ -230,12 +230,25 @@ func TestCameraCapabilityDependsOnReportAndSpec(t *testing.T) {
 		}
 		return false, value{}
 	}
-	sp := testSpec()
-	if ok, _ := has(sp, ""); ok {
+	// An X1 Carbon: its camera is known only from the report.
+	x1, err := buildSpec("00M00A000000000", "X", "192.168.1.40", testCode, testFP, "BL-P001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := has(x1, ""); ok {
 		t.Error("camera without a report")
 	}
-	if ok, _ := has(sp, `{"print":{"command":"push_status","ipcam":{"ipcam_record":"enable"}}}`); ok {
-		t.Error("camera without rtsp_url (P1/A1)")
+	if ok, _ := has(x1, `{"print":{"command":"push_status","ipcam":{"ipcam_record":"enable"}}}`); ok {
+		t.Error("camera without rtsp_url")
+	}
+	// A P1S has no RTSP stream; its camera is the still image service and is
+	// known from the model (jpegcam.go).
+	sp := testSpec()
+	if ok, v := has(sp, ""); !ok || v.avail != pluginsdk.Available {
+		t.Errorf("P1S camera: %v %+v", ok, v)
+	}
+	if ok, _ := has(sp, `{"print":{"command":"push_status","ipcam":{"ipcam_record":"enable"}}}`); !ok {
+		t.Error("P1S camera without rtsp_url")
 	}
 	ok, v := has(sp, string(ipcamReport("rtsps://192.168.1.64:322/streaming/live/1", "")))
 	if !ok || v.avail != pluginsdk.Available {
@@ -358,8 +371,10 @@ func TestStreamErrors(t *testing.T) {
 	if c := code(capID("light")); c != "unknown_capability" {
 		t.Errorf("other capability: %s", c)
 	}
-	if c := code(capID("camera")); c != "unsupported" { // no ipcam yet
-		t.Errorf("no ipcam: %s", c)
+	// The test printer is a P1S: without rtsp_url its camera is the still
+	// image service (jpegcam.go), which Stream offers as MJPEG.
+	if src, err := h.Stream(ctx, capID("camera")); err != nil || src.Kind != pluginsdk.StreamMJPEG {
+		t.Errorf("no ipcam: %+v %v", src, err)
 	}
 	l.callbacks().message(ipcamReport("disable", ""))
 	eventually(t, "state", func() bool { _, ok := sink.state(capID("camera")); return ok })
@@ -370,7 +385,10 @@ func TestStreamErrors(t *testing.T) {
 
 func TestSnapshotOfCameraIsUnavailable(t *testing.T) {
 	h, _, _, _ := connect(t)
-	_, _, err := h.Snapshot(context.Background(), capID("camera"))
+	// The test printer is a P1S whose camera never answers here.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, _, err := h.Snapshot(ctx, capID("camera"))
 	if codeOf(err) != "snapshot_unavailable" {
 		t.Errorf("err %v", err)
 	}
